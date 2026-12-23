@@ -1,0 +1,340 @@
+/// MP4 and its relatives: M4A, M4B, 3GP and QuickTime.
+namespace bloodtag
+
+/// What the atoms of a track say.
+priv struct TrackAtoms {
+    id: u32 = 0
+    scale: u32 = 0
+    duration: u64 = 0
+    codecs: Vec<Track> = []
+    /// Whether the first codec is lossless, if it is known.
+    lossless: Option<bool> = .None
+    /// The tracks with this one's chapters.
+    chapters: Vec<u32> = []
+    /// The rows of the tables that locate samples.
+    times: Vec<u8> = []
+    runs: Vec<u8> = []
+    sizes: Vec<u8> = []
+    fixed_size: u32 = 0
+    offsets: Vec<u8> = []
+    wide_offsets: bool = false
+}
+
+priv fn find_codec(format: str) -> Option<(str, bool)> {
+    match format {
+        "raw " => .Some(("raw", true)),
+        "MAC3" => .Some(("MACE 3:1", false)),
+        "MAC6" => .Some(("MACE 6:1", false)),
+        "ima4" => .Some(("IMA 4:1", false)),
+        "ulaw" | "alaw" => .Some(("uLaw 2:1", false)),
+        "Qclp" => .Some(("QUALCOMM PureVoice", false)),
+        ".mp3" => .Some(("MPEG-1 layer 3", false)),
+        "alac" => .Some(("ALAC", true)),
+        "ac-3" => .Some(("AC-3", false)),
+        "mp4a" => .Some(("MPEG-4/AAC", false)),
+        "mp4s" => .Some(("MP4S", false)),
+        "c608" => .Some(("CEA-608", false)),
+        "c708" => .Some(("CEA-708", false)),
+        _ => .None,
+    }
+}
+
+priv struct Movie {
+    tracks: Vec<TrackAtoms> = []
+    /// The size of the audio.
+    media: u64 = 0
+}
+
+fn read_mp4(mut m: Metadata, data: [u8]) {
+    let movie = Movie {}
+    read_atoms(mut m, mut movie, data, "", 0)
+
+    let names: Vec<str> = []
+    for track in movie.tracks {
+        let known = [c.codec.clone() for c in track.codecs if !c.codec.starts_with("<")]
+        let name = std.text.join(known, "/")
+        if name.len() > 0 && !names.contains(name) { names.push(name) }
+    }
+    if names.len() > 0 { m.format.codec = .Some(std.text.join(names, "+")) }
+
+    for i in 0..movie.tracks.len() {
+        let track = movie.tracks[i]
+        for c in track.codecs { m.format.tracks.push(c.clone()) }
+    }
+    for track in movie.tracks {
+        if track.codecs.is_empty() { continue }
+        let .Some(audio) = track.codecs[0].audio else { continue }
+        if audio.channels <= 0 { continue }
+        m.format.sample_rate = .Some(audio.sample_rate)
+        m.format.bits_per_sample = .Some(std.num.max(audio.bits, 0).to_u64())
+        m.format.channels = .Some(audio.channels.to_u64())
+        m.format.lossless = track.lossless
+        if track.scale > 0 {
+            let seconds = track.duration.to_f64() / track.scale.to_f64()
+            m.format.duration = .Some(seconds)
+            if seconds > 0.0 && movie.media > 0 { m.format.bitrate = .Some(8.0 * movie.media.to_f64() / seconds) }
+        }
+        break
+    }
+    if m.options.chapters { read_chapters(mut m, movie, data) }
+}
+
+/// Read the atoms in `data`, the body of a `parent`.
+priv fn read_atoms(mut m: Metadata, mut movie: Movie, data: [u8], parent: str, depth: u64) {
+    let r = Reader.new(data)
+    while r.left() >= 8 {
+        let start = r.at
+        let size = (r.u32_be() ?? 0).to_u64()
+        let name = latin1(r.take(4) ?? [])
+        // Padding. An atom without a name in a list of items is one that was removed.
+        if name == "\u{0}\u{0}\u{0}\u{0}" && (size == 0 || parent == "") { return }
+        if size == 1 { size = r.u64_be() ?? 0 } else if size == 0 { size = data.len() - start }
+        if size < r.at - start {
+            m.warn("MP4: no atom at $start of ${if parent == "" { "the file" } else { parent }}")
+            return
+        }
+        size -= r.at - start
+        if size > r.left() && name != "mdat" { m.warn("MP4: atom $name is cut off") }
+        let body = r.take_most(size)
+        if parent == "ilst" {
+            read_item(mut m, name, body)
+            continue
+        }
+        match name {
+            "moov" | "udta" | "trak" | "mdia" | "minf" | "stbl" | "ilst" | "tref" => {
+                if depth < 16 { read_atoms(mut m, mut movie, body, name, depth + 1) }
+            },
+            // In MP4 files, but not in QuickTime's, a version comes first.
+            "meta" => {
+                let from: u64 = if body.len() >= 8 && body[4..8] == b"hdlr" { 0 } else { std.num.min(4, body.len()) }
+                if depth < 16 { read_atoms(mut m, mut movie, body[from..body.len()], name, depth + 1) }
+            },
+            "mdat" => { movie.media = size },
+            _ => {
+                read_atom(mut m, mut movie, name, body) catch { Stop.End | Stop.Invalid { .. } => { m.warn("MP4: atom $name is damaged") } }
+            },
+        }
+    }
+}
+
+/// Times count from 1904 instead of 1970.
+priv const EPOCH: i64 = 2082844800
+
+/// Two times, `gap` bytes, and with those of the header: created, modified, time scale and duration.
+priv fn read_times(mut r: Reader) -> (i64, i64, u32, u64) fails { Stop } {
+    let wide = r.u32_be()? >> 24 == 1
+    let created = if wide { r.u64_be()? } else { r.u32_be()?.to_u64() }
+    let modified = if wide { r.u64_be()? } else { r.u32_be()?.to_u64() }
+    let scale = r.u32_be()?
+    let duration = if wide { r.u64_be()? } else { r.u32_be()?.to_u64() }
+    ((created & 0xffffffffff).to_i64() - EPOCH, (modified & 0xffffffffff).to_i64() - EPOCH, scale, duration)
+}
+
+/// The rows of a table that has its size after a version.
+priv fn read_rows(mut r: Reader, width: u64) -> Vec<u8> fails { Stop } {
+    let count = r.u32_be()?.to_u64()
+    r.take(count * width)?.to_vec()
+}
+
+priv fn read_atom(mut m: Metadata, mut movie: Movie, name: str, body: [u8]) fails { Stop } {
+    let r = Reader.new(body)
+    match name {
+        "ftyp" => {
+            let brands: Vec<str> = []
+            while r.left() >= 4 {
+                let brand = std.bytes.Bytes.new()
+                for c in r.take(4)? { if is_digit(c) || std.text.is_ascii_upper(c) || std.text.is_ascii_lower(c) || c == '_' { brand.push_byte(c) } }
+                let brand = brand.into_str_lossy()
+                if brand.len() > 0 && !brands.contains(brand) { brands.push(brand) }
+            }
+            m.format.container = .Some(std.text.join(brands, "/"))
+            return
+        },
+        "mvhd" => {
+            let (created, modified, _, _) = read_times(mut r)?
+            m.format.creation_time = .Some(created)
+            m.format.modification_time = .Some(modified)
+            return
+        },
+        "tkhd" => {
+            let wide = r.u32_be()? >> 24 == 1
+            let _ = r.take(if wide { 16 } else { 8 })?
+            movie.tracks.push(TrackAtoms { id: r.u32_be()? })
+            return
+        },
+        "date" => {
+            m.add(.Itunes, name, .Text(std.text.from_utf8_lossy(body)))
+            return
+        },
+        _ => {},
+    }
+    if movie.tracks.is_empty() { return }
+    let at = movie.tracks.len() - 1
+    // The tables that locate samples can be large.
+    if name.starts_with("st") && name != "stsd" && !m.options.chapters { return }
+    match name {
+        "mdhd" => {
+            let (_, _, scale, duration) = read_times(mut r)?
+            movie.tracks[at].scale = scale
+            movie.tracks[at].duration = duration
+        },
+        "stsd" => {
+            r.skip(4)
+            for i in 0..r.u32_be()? {
+                let size = r.u32_be()?.to_u64()
+                if size < 4 { fail Stop.End }
+                let entry = r.take(size - 4)?
+                if entry.len() < 12 { continue }
+                let format = latin1(entry[0..4])
+                let codec = find_codec(format)
+                if i == 0 { movie.tracks[at].lossless = if codec is .Some(c) { .Some(c.1) } else { .None } }
+                let codec_name = if codec is .Some(c) { c.0.clone() } else { "<$format>" }
+                movie.tracks[at].codecs.push(Track { codec: codec_name, audio: read_sound(entry) })
+            }
+        },
+        "chap" => { while r.left() >= 4 { movie.tracks[at].chapters.push(r.u32_be()?) } },
+        "stts" => {
+            r.skip(4)
+            movie.tracks[at].times = read_rows(mut r, 8)?
+        },
+        "stsc" => {
+            r.skip(4)
+            movie.tracks[at].runs = read_rows(mut r, 12)?
+        },
+        "stsz" => {
+            r.skip(4)
+            let fixed_size = r.u32_be()?
+            movie.tracks[at].fixed_size = fixed_size
+            if fixed_size == 0 { movie.tracks[at].sizes = read_rows(mut r, 4)? }
+        },
+        "stco" | "co64" => {
+            r.skip(4)
+            let wide = name == "co64"
+            movie.tracks[at].wide_offsets = wide
+            movie.tracks[at].offsets = read_rows(mut r, if wide { 8 } else { 4 })?
+        },
+        _ => {},
+    }
+}
+
+/// The audio properties in a sample description. Those of video look the same, but have no sample rate there.
+priv fn read_sound(entry: [u8]) -> Option<TrackAudio> {
+    if entry.len() < 32 || std.bytes.load_u16_be(entry, 12) > 1 { return .None }
+    let rate = std.bytes.load_u16_be(entry, 28).to_f64() + std.bytes.load_u16_be(entry, 30).to_f64() / 10000.0
+    .Some(TrackAudio {
+        sample_rate: rate
+        bits: std.bytes.load_i16_be(entry, 22).to_i64()
+        channels: std.bytes.load_i16_be(entry, 20).to_i64()
+    })
+}
+
+/// Read an item of the `ilst` atom.
+priv fn read_item(mut m: Metadata, name: str, body: [u8]) {
+    let key = name.clone()
+    let r = Reader.new(body)
+    while r.left() >= 8 {
+        let size = (r.u32_be() ?? 0).to_u64()
+        let kind = latin1(r.take(4) ?? [])
+        if size < 8 { return }
+        let part = r.take_most(size - 8)
+        match kind {
+            // Names of items that Apple did not define have two parts.
+            "mean" | "name" => {
+                if part.len() >= 4 { key.push(":${std.text.from_utf8_lossy(part[4..part.len()])}") }
+            },
+            "data" => {
+                if part.len() < 8 { continue }
+                if read_value(m, key, std.bytes.load_u32_be(part, 0), part[8..part.len()]) is .Some(value) {
+                    let owned = value.clone()
+                    m.add(.Itunes, key, move owned)
+                }
+            },
+            _ => { m.warn("MP4: item $key has an unknown part $kind") },
+        }
+    }
+}
+
+priv fn read_value(m: Metadata, key: str, kind: u32, data: [u8]) -> Option<Value> {
+    match kind {
+        0 => {
+            if (key == "trkn" || key == "disk") && data.len() >= 6 {
+                return .Some(.Text("${std.bytes.load_u16_be(data, 2)}/${std.bytes.load_u16_be(data, 4)}"))
+            }
+            if key == "gnre" && data.len() >= 2 && data[1] > 0 {
+                if genre_name(data[1].to_u64() - 1) is .Some(genre) { return .Some(.Text(genre)) }
+            }
+            .None
+        },
+        1 | 18 => .Some(.Text(std.text.from_utf8_lossy(data))),
+        13 | 14 => {
+            if m.options.skip_covers { return .None }
+            .Some(.Picture(Picture { format: if kind == 13 { "image/jpeg" } else { "image/png" }, data: data.to_vec() }))
+        },
+        21 | 65 | 66 | 67 => read_integer(data, true),
+        22 => read_integer(data, false),
+        _ => .None,
+    }
+}
+
+priv fn read_integer(data: [u8], signed: bool) -> Option<Value> {
+    if data.len() == 0 || data.len() > 8 { return .None }
+    let value = 0u64
+    for byte in data { value = (value << 8) | byte.to_u64() }
+    let unused = 64 - data.len() * 8
+    if signed { return .Some(.Int((value << unused).cast_signed() >> unused.to_i64())) }
+    .Some(if value >> 63 == 0 { .Int(value.to_i64()) } else { .Number(value.to_f64()) })
+}
+
+/// Chapters are the samples of a text track.
+priv fn read_chapters(mut m: Metadata, movie: Movie, data: [u8]) {
+    let .Some(i) = movie.tracks.find_index { t => t.chapters.len() > 0 } else { return }
+    let track = movie.tracks[i]
+    let .Some(j) = movie.tracks.find_index { t => t.id == track.chapters[0] } else { return }
+    let titles = movie.tracks[j]
+    let chapters: Vec<Chapter> = []
+    for n in 0..titles.chunk_count() {
+        let size = titles.fixed_size.to_u64()
+        if size == 0 {
+            if n * 4 + 4 > titles.sizes.len() { break }
+            size = std.bytes.load_u32_be(titles.sizes, n * 4).to_u64()
+        }
+        let at = titles.chunk_offset(n)
+        if size < 2 || at > data.len() || size > data.len() - at { break }
+        let sample = data[at..at + size]
+        let length = std.num.min(std.bytes.load_u16_be(sample, 0).to_u64(), size - 2)
+        chapters.push(Chapter {
+            title: std.text.from_utf8_lossy(sample[2..2 + length])
+            sample_offset: track.time_at(at + size)
+        })
+    }
+    m.format.chapters = .Some(move chapters)
+}
+
+priv fn TrackAtoms.chunk_count(t: TrackAtoms) -> u64 { t.offsets.len() / (if t.wide_offsets { 8 } else { 4 }) }
+
+priv fn TrackAtoms.chunk_offset(t: TrackAtoms, n: u64) -> u64 {
+    if t.wide_offsets { std.bytes.load_u64_be(t.offsets, n * 8) } else { std.bytes.load_u32_be(t.offsets, n * 4).to_u64() }
+}
+
+/// The time, in the track's scale, of the first chunk at or after a position in the file.
+@overflow(wrap)
+priv fn TrackAtoms.time_at(t: TrackAtoms, position: u64) -> u64 {
+    let chunks = 0u64
+    while chunks < t.chunk_count() && t.chunk_offset(chunks) < position { chunks += 1 }
+    // Count the samples in the chunks before.
+    let samples = 0u64
+    let runs = t.runs.len() / 12
+    for i in 0..runs {
+        let first = std.num.max(std.bytes.load_u32_be(t.runs, i * 12).to_u64(), 1) - 1
+        let end = if i + 1 < runs { std.num.max(std.bytes.load_u32_be(t.runs, i * 12 + 12).to_u64(), 1) - 1 } else { chunks }
+        let end = std.num.min(end, chunks)
+        if end > first { samples += (end - first) * std.bytes.load_u32_be(t.runs, i * 12 + 4).to_u64() }
+    }
+    let time = 0u64
+    for i in 0..t.times.len() / 8 {
+        let count = std.num.min(std.bytes.load_u32_be(t.times, i * 8).to_u64(), samples)
+        time += count * std.bytes.load_u32_be(t.times, i * 8 + 4).to_u64()
+        samples -= count
+    }
+    time
+}

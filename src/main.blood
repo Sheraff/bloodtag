@@ -1,0 +1,90 @@
+/// The command line: prints what is known about files as JSON.
+namespace bloodtag
+
+priv const VERSION: str = "0.1.0"
+
+priv const HELP: str = """
+    Usage: bloodtag [OPTIONS] FILE [FILE...]
+
+    Print tags, artwork and technical properties of audio files as JSON, one line for each file.
+
+    Options:
+      --duration     Read the whole file if that is what it takes to know the duration
+      --skip-covers  Leave out artwork
+      --chapters     Include the chapters of audiobooks
+      --native       Include tags under the names they have in the file
+      --version      Print version information
+
+    A file that cannot be read gets the line {"error": "..."}, and the exit code is then 1.
+    """
+
+priv fn read(path: std.path.OsPath, options: Options) -> Metadata needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let fd = std.sys.Fs.open_os(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let map = std.sys.Fs.mmap_ro_fd(fd)?
+    defer { map.close() catch { _ => () } }
+    parse(map.view_of(), path.to_str_lossy(), options)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let options = Options {}
+    let files: Vec<std.path.OsPath> = []
+    let only_files = false
+    for raw in std.os.args_bytes() {
+        let arg = std.text.from_utf8_lossy(raw)
+        if only_files || !arg.starts_with("-") {
+            files.push(std.path.OsPath.from_bytes(raw))
+            continue
+        }
+        match arg {
+            "--" => { only_files = true },
+            "--duration" => { options.duration = true },
+            "--skip-covers" => { options.skip_covers = true },
+            "--chapters" => { options.chapters = true },
+            "--native" => { options.native = true },
+            "--version" => {
+                std.sys.Stdio.write_out("bloodtag $VERSION\n") catch { _ => () }
+                return 0
+            },
+            "-h" | "--help" => {
+                std.sys.Stdio.write_out(HELP) catch { _ => () }
+                return 0
+            },
+            _ => {
+                std.sys.Stdio.eprintln("bloodtag: unknown option $arg")
+                return 2
+            },
+        }
+    }
+    if files.is_empty() {
+        std.sys.Stdio.eprintln(HELP)
+        return 2
+    }
+    let status = 0u8
+    for path in files {
+        let w = std.json.Writer.new()
+        let problem = try {
+            read(path, options)?.to_json(mut w)
+            ""
+        } catch {
+            Stop.End => "the file is cut off",
+            Stop.Invalid { reason } => reason,
+            std.sys.IoError { kind, .. } => match kind {
+                .NotFound => "no such file",
+                .Denied => "permission denied",
+                _ => "could not read the file",
+            },
+        }
+        if problem.len() > 0 {
+            std.sys.Stdio.eprintln("bloodtag: ${path.to_str_lossy()}: $problem")
+            w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("error", problem)
+            w.end_object()
+            status = 1
+        }
+        w.newline()
+        std.sys.Stdio.write_out(w.view_of()) catch { _ => { return 1 } }
+    }
+    status
+}

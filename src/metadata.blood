@@ -1,0 +1,407 @@
+/// What is known about a file, and how tags of different formats are merged into one set.
+namespace bloodtag
+
+pub struct Metadata {
+    pub format: Format = Format {}
+    /// Tags under the same names for every format.
+    pub common: Common = Common {}
+    /// Tags as they are in the file, if `Options.native` asks for them.
+    pub native: Vec<NativeTag> = []
+    /// Oddities found in the file.
+    pub warnings: Vec<str> = []
+    priv options: Options = Options {}
+}
+
+@derive(Copy)
+pub struct Options {
+    /// Read the whole file if that is what it takes to know the duration.
+    pub duration: bool = false
+    pub skip_covers: bool = false
+    pub chapters: bool = false
+    pub native: bool = false
+}
+
+/// Technical properties.
+pub struct Format {
+    pub container: Option<str> = .None
+    pub codec: Option<str> = .None
+    pub codec_profile: Option<str> = .None
+    /// The encoder.
+    pub tool: Option<str> = .None
+    pub lossless: Option<bool> = .None
+    /// In seconds.
+    pub duration: Option<f64> = .None
+    /// In bits per second.
+    pub bitrate: Option<f64> = .None
+    pub sample_rate: Option<f64> = .None
+    pub bits_per_sample: Option<u64> = .None
+    pub channels: Option<u64> = .None
+    /// Per channel. Not always whole, if the file was cut off.
+    pub samples: Option<f64> = .None
+    /// From the LAME header: the peak relative to full scale, and gains in decibels.
+    pub track_peak_level: Option<f64> = .None
+    pub track_gain: Option<f64> = .None
+    pub album_gain: Option<f64> = .None
+    /// In seconds since 1970.
+    pub creation_time: Option<i64> = .None
+    pub modification_time: Option<i64> = .None
+    pub chapters: Option<Vec<Chapter>> = .None
+    pub tracks: Vec<Track> = []
+    pub tag_kinds: Vec<TagKind> = []
+}
+
+pub struct Chapter { pub title: str, pub sample_offset: u64 }
+
+/// A track of an MP4 file.
+pub struct Track { pub codec: str, pub audio: Option<TrackAudio> }
+
+@derive(Copy)
+pub struct TrackAudio { pub sample_rate: f64, pub bits: i64, pub channels: i64 }
+
+@derive(Copy, Eq)
+pub enum TagKind { Ape, Vorbis, Id3v24, Id3v23, Id3v22, Riff, Itunes, Aiff, Id3v1 }
+
+pub fn TagKind.name(k: TagKind) -> str {
+    match k {
+        .Ape => "APEv2",
+        .Vorbis => "vorbis",
+        .Id3v24 => "ID3v2.4",
+        .Id3v23 => "ID3v2.3",
+        .Id3v22 => "ID3v2.2",
+        .Riff => "exif",
+        .Itunes => "iTunes",
+        .Aiff => "AIFF",
+        .Id3v1 => "ID3v1",
+    }
+}
+
+/// When formats disagree, the lowest rank wins.
+priv fn TagKind.rank(k: TagKind) -> u64 {
+    match k {
+        .Ape => 2,
+        .Vorbis => 3,
+        .Id3v24 => 4,
+        .Id3v23 => 5,
+        .Id3v22 => 6,
+        .Riff => 7,
+        .Itunes => 9,
+        .Aiff => 10,
+        .Id3v1 => 11,
+    }
+}
+
+/// The rank of `artist` made up from `artists`, or the other way around.
+priv const DERIVED: u64 = 500
+priv const UNRANKED: u64 = 1000
+
+pub enum Value {
+    Null
+    Bool(bool)
+    Int(i64)
+    Number(f64)
+    Text(str)
+    Bytes(Vec<u8>)
+    Picture(Picture)
+    List(Vec<Value>)
+    Object(Vec<Field>)
+}
+
+pub struct Field { pub key: str, pub value: Value }
+
+pub struct NativeTag { pub kind: TagKind, pub id: str, pub value: Value }
+
+pub struct Picture {
+    /// The MIME type.
+    pub format: str
+    pub data: Vec<u8>
+    /// What it shows, such as `Cover (front)`.
+    pub role: Option<str> = .None
+    pub description: Option<str> = .None
+    pub size: Option<PictureSize> = .None
+}
+
+@derive(Copy)
+pub struct PictureSize { pub width: u32, pub height: u32, pub depth: u32, pub colors: u32 }
+
+/// A number and how many there are, as in track 3 of 12.
+@derive(Copy, Eq)
+pub struct Position { pub no: Option<i64> = .None, pub of: Option<i64> = .None }
+
+pub struct Common {
+    pub track: Position = Position {}
+    pub disk: Position = Position {}
+    pub movement_index: Position = Position {}
+    /// The others, under the names music-metadata gives them.
+    pub tags: Vec<CommonTag> = []
+}
+
+pub struct CommonTag {
+    pub name: str
+    /// One value, unless `is_list`.
+    pub values: Vec<Value>
+    pub is_list: bool
+    priv rank: u64
+}
+
+pub fn Common.find(c: Common, name: str) -> Option<view CommonTag> {
+    if c.index_of(name) is .Some(i) { .Some(c.tags[i]) } else { .None }
+}
+
+/// The first value of a tag that holds text.
+pub fn Common.text(c: Common, name: str) -> Option<view str> {
+    let .Some(i) = c.index_of(name) else { return .None }
+    if c.tags[i].values[0] is .Text(text) { .Some(text) } else { .None }
+}
+
+priv fn Common.index_of(c: Common, name: str) -> Option<u64> { c.tags.find_index { t => t.name == name } }
+
+priv fn Common.rank_of(c: Common, name: str) -> u64 { if c.index_of(name) is .Some(i) { c.tags[i].rank } else { UNRANKED } }
+
+/// Whether a tag has a plain value. Pictures and the like are never the same.
+priv fn Common.contains(c: Common, name: str, value: Value) -> bool {
+    let .Some(i) = c.index_of(name) else { return false }
+    for known in c.tags[i].values {
+        if known is .Text(a) { if value is .Text(b) { if a == b { return true } } }
+        if known is .Int(a) { if value is .Int(b) { if a == b { return true } } }
+    }
+    false
+}
+
+fn Metadata.new(options: Options) -> Metadata { Metadata { options } }
+
+fn Metadata.warn(mut m: Metadata, text: str) { m.warnings.push(text.clone()) }
+
+fn Metadata.has_kind(m: Metadata, kind: TagKind) -> bool {
+    for k in m.format.tag_kinds { if k == kind { return true } }
+    false
+}
+
+/// Record a tag of the file.
+fn Metadata.add(mut m: Metadata, kind: TagKind, id: str, move original: Value) {
+    if !m.has_kind(kind) { m.format.tag_kinds.push(kind) }
+    let value = complete_picture(move original)
+    if m.options.native { m.native.push(NativeTag { kind, id: id.clone(), value: value.clone() }) }
+
+    // What some formats put in the value belongs to the name.
+    let name = id.clone()
+    match kind {
+        .Id3v23 | .Id3v24 => { value = adapt_id3(mut name, move value) },
+        .Vorbis => {
+            if name.starts_with("RATING:") {
+                let source = std.text.lower(name[7..name.len()])
+                if value is .Text(text) {
+                    value = rating(source, leading_float(text))
+                }
+                name = "RATING"
+            }
+        },
+        _ => {},
+    }
+    if value is .Null { return }
+    if common_name(kind, name) is .Some(found) { m.set_common(kind.rank(), found, move value) }
+}
+
+fn rating(source: str, score: Option<f64>) -> Value {
+    let fields: Vec<Field> = [Field { key: "source", value: .Text(source.clone()) }]
+    if score is .Some(x) { fields.push(Field { key: "rating", value: .Number(x) }) }
+    .Object(move fields)
+}
+
+/// Fill in the type of a picture from its contents.
+priv fn complete_picture(move value: Value) -> Value {
+    match move value {
+        .Picture(p) => {
+            if p.format.len() == 0 { p.format = image_type(p.data) }
+            p.format = std.text.lower(p.format)
+            if p.format == "image/jpg" { p.format = "image/jpeg" }
+            .Picture(move p)
+        },
+        other => move other,
+    }
+}
+
+priv fn image_type(data: [u8]) -> str {
+    if data.len() >= 12 {
+        if data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff { return "image/jpeg" }
+        if data[0] == 0x89 && data[1..4] == b"PNG" { return "image/png" }
+        if starts_with(data, "GIF8") { return "image/gif" }
+        if starts_with(data, "RIFF") && data[8..12] == b"WEBP" { return "image/webp" }
+        if starts_with(data, "BM") { return "image/bmp" }
+        if data[0..4] == [0x49, 0x49, 0x2a, 0] || data[0..4] == [0x4d, 0x4d, 0, 0x2a] { return "image/tiff" }
+    }
+    ""
+}
+
+priv fn as_int(value: Value) -> Option<i64> {
+    match value {
+        .Text(text) => leading_int(text),
+        .Int(n) => .Some(n),
+        _ => .None,
+    }
+}
+
+/// `3/12`, or just `3`. Zero means unknown.
+priv fn read_position(value: Value) -> Position {
+    match value {
+        .Text(text) => {
+            let parts = std.text.split(text, "/")
+            Position { no: nonzero(leading_int(parts[0])), of: if parts.len() > 1 { nonzero(leading_int(parts[1])) } else { .None } }
+        },
+        .Int(n) => Position { no: nonzero(.Some(n)) },
+        _ => Position {},
+    }
+}
+
+priv fn nonzero(n: Option<i64>) -> Option<i64> { if n == .Some(0) { .None } else { n } }
+
+priv fn moved(new: Position, old: Position) -> Position { Position { no: new.no, of: if old.of is .Some(_) { old.of } else { new.of } } }
+
+/// Set a common tag from a tag of the given rank.
+priv fn Metadata.set_common(mut m: Metadata, rank: u64, name: str, move value: Value) {
+    match name {
+        "artist" => {
+            // A second artist field means that they are a list.
+            if m.common.rank_of("artist") == rank {
+                m.set_common(DERIVED, "artists", move value)
+                return
+            }
+            if m.common.index_of("artists") is .None { m.store(DERIVED, "artists", value.clone()) }
+        },
+        "artists" => {
+            let artist_is_empty = (m.common.text("artist") ?? "").len() == 0
+            if artist_is_empty || m.common.rank_of("artist") == DERIVED {
+                if !m.common.contains("artists", value) {
+                    let artists: Vec<str> = []
+                    if m.common.find("artists") is .Some(tag) { for x in tag.values { artists.push(text_of(x)) } }
+                    artists.push(text_of(value))
+                    m.store(DERIVED, "artist", .Text(join_artists(artists)))
+                }
+            }
+        },
+        "picture" => {
+            if value is .Picture(p) {
+                if p.data.is_empty() { m.warn("Empty picture tag found") }
+                if p.data.is_empty() || p.format.is_empty() { return }
+            } else {
+                return
+            }
+        },
+        "totaltracks" => {
+            m.common.track.of = as_int(value)
+            return
+        },
+        "totaldiscs" => {
+            m.common.disk.of = as_int(value)
+            return
+        },
+        "movementTotal" => {
+            m.common.movement_index.of = as_int(value)
+            return
+        },
+        "track" => {
+            m.common.track = moved(read_position(value), m.common.track)
+            return
+        },
+        "disk" => {
+            m.common.disk = moved(read_position(value), m.common.disk)
+            return
+        },
+        "movementIndex" => {
+            m.common.movement_index = moved(read_position(value), m.common.movement_index)
+            return
+        },
+        "bpm" | "year" | "originalyear" | "discogs_label_id" | "discogs_release_id" | "discogs_master_release_id"
+        | "discogs_artist_id" | "discogs_votes" => {
+            let .Some(n) = as_int(value) else { return }
+            value = .Int(n)
+        },
+        "date" => {
+            if value is .Text(text) {
+                let start = 0u64
+                for _ in 0..4 { if start < text.len() { start += std.bytes.utf8_step(text, start) ?? 1 } }
+                if leading_int(text[0..start]) is .Some(year) { m.set_year(year) }
+            }
+        },
+        "replaygain_track_gain" | "replaygain_track_peak" | "replaygain_album_gain" | "replaygain_album_peak" => {
+            let .Some(ratio) = read_ratio(text_of(value)) else { return }
+            value = move ratio
+        },
+        "replaygain_track_minmax" => {
+            let numbers = [leading_int(part) for part in std.text.split(text_of(value), ",")]
+            value = .List([.Int(n ?? 0) for n in numbers])
+        },
+        "replaygain_undo" => {
+            let parts = std.text.split(text_of(value), ",")
+            let fields: Vec<Field> = []
+            for (key, i) in [("leftChannel", 0u64), ("rightChannel", 1u64)] {
+                if i < parts.len() {
+                    if leading_int(parts[i]) is .Some(n) { fields.push(Field { key: key.clone(), value: .Int(n) }) }
+                }
+            }
+            value = .Object(move fields)
+        },
+        "gapless" | "compilation" | "podcast" | "showMovement" => {
+            let yes = match value {
+                .Text(text) => text == "1",
+                .Int(n) => n == 1,
+                _ => false,
+            }
+            value = .Bool(yes)
+        },
+        "isrc" => { if m.common.contains("isrc", value) { return } },
+        _ => {},
+    }
+    m.store(rank, name, move value)
+}
+
+/// A year taken from a date gives way to any other.
+priv fn Metadata.set_year(mut m: Metadata, year: i64) {
+    if m.common.index_of("year") is .Some(i) {
+        m.common.tags[i].values = [.Int(year)]
+    } else {
+        m.common.tags.push(CommonTag { name: "year", values: [.Int(year)], is_list: false, rank: UNRANKED })
+    }
+}
+
+priv fn Metadata.store(mut m: Metadata, rank: u64, name: str, move value: Value) {
+    let list = is_list(name)
+    let .Some(i) = m.common.index_of(name) else {
+        m.common.tags.push(CommonTag { name: name.clone(), values: [move value], is_list: list, rank })
+        return
+    }
+    let old = m.common.tags[i].rank
+    if rank > old { return }
+    if list && rank == old {
+        if is_unique_list(name) && m.common.contains(name, value) { return }
+        m.common.tags[i].values.push(move value)
+    } else {
+        m.common.tags[i].values = [move value]
+        m.common.tags[i].rank = rank
+    }
+}
+
+priv fn text_of(value: Value) -> str {
+    match value {
+        .Text(text) => text.clone(),
+        .Int(n) => "$n",
+        _ => "",
+    }
+}
+
+fn join_artists(artists: Vec<str>) -> str {
+    let joined = ""
+    for i in 0..artists.len() {
+        if i > 0 { joined.push(if i + 1 == artists.len() { " & " } else { ", " }) }
+        joined.push(artists[i])
+    }
+    joined
+}
+
+/// A gain or peak, written as a ratio such as `0.98` or in decibels such as `-7.54 dB`.
+fn read_ratio(text: str) -> Option<Value> {
+    let parts = std.text.split(text, " ")
+    let .Some(x) = leading_float(parts[0]) else { return .None }
+    let decibels = parts.len() == 2 && std.text.ascii_lower_str(trim(parts[1])) == "db"
+    let (db, ratio) = if decibels { (x, std.f64.pow(10.0, x / 10.0)) } else { (10.0 * std.f64.log10(x), x) }
+    .Some(.Object([Field { key: "dB", value: .Number(db) }, Field { key: "ratio", value: .Number(ratio) }]))
+}

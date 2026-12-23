@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "music-metadata": "8.1.4"
+  },
+  "overrides": {
+    "file-type": "18.2.1",
+    "peek-readable": "5.0.0",
+    "strtok3": "7.0.0",
+    "token-types": "5.0.1"
+  }
+}

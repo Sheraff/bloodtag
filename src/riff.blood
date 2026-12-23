@@ -1,0 +1,165 @@
+/// WAV and AIFF, which are alike: files made of named chunks.
+namespace bloodtag
+
+priv fn wave_codec(format: u16) -> str {
+    match format {
+        0x0001 => "PCM",
+        0x0002 => "ADPCM",
+        0x0003 => "IEEE_FLOAT",
+        0x0009 => "DRM",
+        0x0050 => "MPEG",
+        0x0092 => "DOLBY_AC3_SPDIF",
+        0x00ff => "RAW_AAC1",
+        0x0240 => "RAW_SPORT",
+        0x0241 => "ESST_AC3",
+        0x1600 => "MPEG_ADTS_AAC",
+        0x1602 => "MPEG_LOAS",
+        0x2000 => "DVM",
+        0x2001 => "DTS2",
+        other => "non-PCM ($other)",
+    }
+}
+
+fn read_wave(mut m: Metadata, data: [u8]) fails { Stop } {
+    let r = Reader.new(data)
+    r.skip(12)
+    m.format.container = .Some("WAVE")
+    let samples: Option<f64> = .None
+    let block = 0u64
+    let rate = 0.0f64
+    while r.left() >= 8 {
+        let id = latin1(r.take(4)?)
+        let size = r.u32_le()?.to_u64()
+        if size > r.left() { m.warn("WAVE: chunk $id is cut off") }
+        let body = r.take_chunk(size)
+        match id {
+            "fmt " => {
+                if body.len() < 16 { fail Stop.Invalid { reason: "the WAVE format is cut off" } }
+                rate = std.bytes.load_u32_le(body, 4).to_f64()
+                block = std.bytes.load_u16_le(body, 12).to_u64()
+                m.format.codec = .Some(wave_codec(std.bytes.load_u16_le(body, 0)))
+                m.format.channels = .Some(std.bytes.load_u16_le(body, 2).to_u64())
+                m.format.sample_rate = .Some(rate)
+                m.format.bits_per_sample = .Some(std.bytes.load_u16_le(body, 14).to_u64())
+                m.format.bitrate = .Some(block.to_f64() * rate * 8.0)
+            },
+            // Only there if the audio is compressed.
+            "fact" => {
+                m.format.lossless = .Some(false)
+                if body.len() >= 4 { samples = .Some(std.bytes.load_u32_le(body, 0).to_f64()) }
+            },
+            "data" => {
+                if m.format.lossless is .None { m.format.lossless = .Some(true) }
+                if samples is .None && block > 0 { samples = .Some(body.len().to_f64() / block.to_f64()) }
+                if (samples ?? 0.0) > 0.0 && rate > 0.0 {
+                    m.format.samples = samples
+                    m.format.duration = .Some((samples ?? 0.0) / rate)
+                }
+                // Four bits per sample.
+                if m.format.codec == .Some("ADPCM") { m.format.bitrate = .Some(352000.0) }
+            },
+            "LIST" => { if starts_with(body, "INFO") { read_info(mut m, mut Reader { data: body, at: 4 }) } },
+            "id3 " | "ID3 " => read_embedded_id3(mut m, body),
+            "bext" => { if body.len() >= 420 { read_broadcast(mut m, body) } },
+            _ => {},
+        }
+    }
+}
+
+/// An ID3v2 tag in a chunk. Damage to it does not concern the rest of the file.
+priv fn read_embedded_id3(mut m: Metadata, body: [u8]) {
+    if !starts_with(body, "ID3") { return }
+    read_id3v2(mut m, mut Reader.new(body)) catch { Stop.End | Stop.Invalid { .. } => { m.warn("the ID3v2 tag is damaged") } }
+}
+
+priv fn read_info(mut m: Metadata, mut r: Reader) {
+    while r.left() >= 8 {
+        let id = latin1(r.take(4) ?? [])
+        let size = (r.u32_le() ?? 0).to_u64()
+        if size > r.left() { m.warn("WAVE: $id is cut off") }
+        let text = r.take_chunk(size)
+        m.add(.Riff, id, .Text(guess_text(trim_nuls(text))))
+    }
+}
+
+/// The Broadcast Wave extension, EBU Tech 3285.
+priv fn read_broadcast(mut m: Metadata, body: [u8]) {
+    let texts = [("description", 0u64, 256u64), ("originator", 256, 288), ("originatorReference", 288, 320),
+        ("originationDate", 320, 330), ("originationTime", 330, 338)]
+    for (name, from, to) in texts { m.add(.Riff, "bext.$name", .Text(trim(guess_text(trim_nuls(body[from..to]))))) }
+    m.add(.Riff, "bext.timeReferenceLow", .Int(std.bytes.load_u32_le(body, 338).to_i64()))
+    m.add(.Riff, "bext.timeReferenceHigh", .Int(std.bytes.load_u32_le(body, 342).to_i64()))
+    m.add(.Riff, "bext.version", .Int(std.bytes.load_u16_le(body, 346).to_i64()))
+    m.add(.Riff, "bext.umid", .Bytes(body[348..412].to_vec()))
+    let levels = [("loudnessValue", 412u64), ("maxTruePeakLevel", 414), ("maxMomentaryLoudness", 416), ("maxShortTermLoudness", 418)]
+    for (name, at) in levels { m.add(.Riff, "bext.$name", .Int(std.bytes.load_u16_le(body, at).to_i64())) }
+}
+
+priv fn aiff_codec(compression: str) -> str {
+    match compression {
+        "NONE" => "not compressed\tPCM\tApple Computer",
+        "sowt" => "PCM (byte swapped)",
+        "fl32" => "32-bit floating point IEEE 32-bit float",
+        "fl64" => "64-bit floating point IEEE 64-bit float\tApple Computer",
+        "alaw" => "ALaw 2:1\t8-bit ITU-T G.711 A-law",
+        "ulaw" => "µLaw 2:1\t8-bit ITU-T G.711 µ-law\tApple Computer",
+        "ULAW" => "CCITT G.711 u-law 8-bit ITU-T G.711 µ-law",
+        "ALAW" => "CCITT G.711 A-law 8-bit ITU-T G.711 A-law",
+        "FL32" => "Float 32\tIEEE 32-bit float ",
+        other => other.clone(),
+    }
+}
+
+fn read_aiff(mut m: Metadata, data: [u8]) fails { Stop } {
+    let r = Reader.new(data)
+    r.skip(8)
+    let compressed = r.sees("AIFC")
+    r.skip(4)
+    m.format.container = .Some(if compressed { "AIFF-C" } else { "AIFF" })
+    m.format.lossless = .Some(!compressed)
+    while r.left() >= 8 {
+        let id = latin1(r.take(4)?)
+        let size = r.u32_be()?.to_u64()
+        let body = r.take_chunk(size)
+        match id {
+            "COMM" => {
+                if body.len() < (if compressed { 22 } else { 18 }) { fail Stop.Invalid { reason: "the AIFF format is cut off" } }
+                let samples = std.bytes.load_u32_be(body, 2).to_f64()
+                let rate = extended_float(body, 8)
+                m.format.channels = .Some(std.bytes.load_u16_be(body, 0).to_u64())
+                m.format.samples = .Some(samples)
+                m.format.bits_per_sample = .Some(std.bytes.load_u16_be(body, 6).to_u64())
+                m.format.sample_rate = .Some(rate)
+                if rate > 0.0 { m.format.duration = .Some(samples / rate) }
+                m.format.codec = .Some(if compressed { compression_name(body) } else { "PCM" })
+            },
+            "SSND" => {
+                if (m.format.duration ?? 0.0) > 0.0 { m.format.bitrate = .Some(8.0 * size.to_f64() / (m.format.duration ?? 1.0)) }
+            },
+            "ID3 " => read_embedded_id3(mut m, body),
+            "NAME" | "AUTH" | "(c) " | "ANNO" => {
+                for part in std.text.split(guess_text(body), "\u{0}") {
+                    let text = trim(part)
+                    if text.len() > 0 { m.add(.Aiff, id, .Text(text.clone())) }
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+/// The name the file gives the compression, or else what its code stands for.
+priv fn compression_name(body: [u8]) -> str {
+    if body.len() > 22 {
+        let length = body[22].to_u64()
+        if length > 0 && 23 + length <= body.len() { return latin1(body[23..23 + length]) }
+    }
+    aiff_codec(latin1(body[18..22]))
+}
+
+/// An 80-bit floating point number: a sign, 15 bits of exponent, and 64 of fraction.
+priv fn extended_float(data: [u8], at: u64) -> f64 {
+    let exponent = (std.bytes.load_u16_be(data, at) & 0x7fff).to_f64() - 16383.0 - 63.0
+    let value = std.bytes.load_u64_be(data, at + 2).to_f64() * std.f64.exp2(exponent)
+    if value.is_finite() { value } else { 0.0 }
+}

@@ -1,0 +1,204 @@
+/// Metadata as the JSON that music-metadata's result would turn into. What differs is binary data, which is in base64.
+namespace bloodtag
+
+/// Write `m` to `w` as an object.
+pub fn Metadata.to_json(m: Metadata, mut w: std.json.Writer) {
+    w.begin_object()
+    w.key("format")
+    write_format(m.format, mut w)
+    if m.options.native {
+        w.key("native")
+        w.begin_object()
+        for kind in m.format.tag_kinds {
+            w.key(kind.name())
+            w.begin_array()
+            for tag in m.native {
+                if tag.kind != kind { continue }
+                w.begin_object()
+                w.field_str("id", tag.id)
+                w.key("value")
+                write_value(tag.value, mut w)
+                w.end_object()
+            }
+            w.end_array()
+        }
+        w.end_object()
+    }
+    w.key("quality")
+    w.begin_object()
+    w.key("warnings")
+    w.begin_array()
+    for text in m.warnings {
+        w.begin_object()
+        w.field_str("message", text)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.key("common")
+    write_common(m.common, mut w)
+    w.end_object()
+}
+
+/// Whole numbers without a fraction, and what JSON has no notation for as null, like JavaScript does.
+priv fn write_number(x: f64, mut w: std.json.Writer) {
+    if !x.is_finite() {
+        w.null()
+    } else if x == std.f64.trunc(x) && x.abs() < 9007199254740992.0 {
+        w.i64(x.to_i64())
+    } else {
+        w.f64(x)
+    }
+}
+
+priv fn field_text(mut w: std.json.Writer, name: str, value: Option<str>) { if value is .Some(text) { w.field_str(name, text) } }
+
+priv fn field_number(mut w: std.json.Writer, name: str, value: Option<f64>) {
+    if value is .Some(x) {
+        w.key(name)
+        write_number(x, mut w)
+    }
+}
+
+priv fn field_count(mut w: std.json.Writer, name: str, value: Option<u64>) { if value is .Some(n) { w.field_u64(name, n) } }
+
+/// An ISO 8601 time.
+priv fn field_time(mut w: std.json.Writer, name: str, value: Option<i64>) {
+    let .Some(seconds) = value else { return }
+    let day = std.i64.div_floor(seconds, 86400)
+    let rest = (seconds - day * 86400).to_u64()
+    if day > std.time.CIVIL_MAX_DAY { return }
+    let date = std.time.civil_from_days(day)
+    let time = "${two(rest / 3600)}:${two(rest / 60 % 60)}:${two(rest % 60)}"
+    w.field_str(name, "${date.year}-${two(date.month.to_u64())}-${two(date.day.to_u64())}T$time.000Z")
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn write_format(f: Format, mut w: std.json.Writer) {
+    w.begin_object()
+    w.key("tagTypes")
+    w.begin_array()
+    for kind in f.tag_kinds { w.str(kind.name()) }
+    w.end_array()
+    w.key("trackInfo")
+    w.begin_array()
+    for track in f.tracks {
+        w.begin_object()
+        w.field_str("codecName", track.codec)
+        if track.audio is .Some(audio) {
+            if audio.sample_rate > 0.0 {
+                // The number for audio in Matroska files.
+                w.field_u64("type", 2)
+                w.key("audio")
+                w.begin_object()
+                field_number(mut w, "samplingFrequency", .Some(audio.sample_rate))
+                w.field_i64("bitDepth", audio.bits)
+                w.field_i64("channels", audio.channels)
+                w.end_object()
+            }
+        }
+        w.end_object()
+    }
+    w.end_array()
+    field_text(mut w, "container", f.container)
+    field_text(mut w, "codec", f.codec)
+    field_text(mut w, "codecProfile", f.codec_profile)
+    field_text(mut w, "tool", f.tool)
+    if f.lossless is .Some(yes) { w.field_bool("lossless", yes) }
+    field_number(mut w, "duration", f.duration)
+    field_number(mut w, "bitrate", f.bitrate)
+    field_number(mut w, "sampleRate", f.sample_rate)
+    field_count(mut w, "bitsPerSample", f.bits_per_sample)
+    field_count(mut w, "numberOfChannels", f.channels)
+    field_number(mut w, "numberOfSamples", f.samples)
+    field_number(mut w, "trackPeakLevel", f.track_peak_level)
+    field_number(mut w, "trackGain", f.track_gain)
+    field_number(mut w, "albumGain", f.album_gain)
+    field_time(mut w, "creationTime", f.creation_time)
+    field_time(mut w, "modificationTime", f.modification_time)
+    if f.chapters is .Some(chapters) {
+        w.key("chapters")
+        w.begin_array()
+        for chapter in chapters {
+            w.begin_object()
+            w.field_str("title", chapter.title)
+            w.field_u64("sampleOffset", chapter.sample_offset)
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.end_object()
+}
+
+priv fn write_position(name: str, p: Position, mut w: std.json.Writer) {
+    w.key(name)
+    w.begin_object()
+    w.key("no")
+    if p.no is .Some(n) { w.i64(n) } else { w.null() }
+    w.key("of")
+    if p.of is .Some(n) { w.i64(n) } else { w.null() }
+    w.end_object()
+}
+
+priv fn write_common(c: Common, mut w: std.json.Writer) {
+    w.begin_object()
+    write_position("track", c.track, mut w)
+    write_position("disk", c.disk, mut w)
+    if c.movement_index == (Position {}) {
+        w.key("movementIndex")
+        w.begin_object()
+        w.end_object()
+    } else {
+        write_position("movementIndex", c.movement_index, mut w)
+    }
+    for tag in c.tags {
+        w.key(tag.name)
+        if tag.is_list {
+            w.begin_array()
+            for value in tag.values { write_value(value, mut w) }
+            w.end_array()
+        } else {
+            write_value(tag.values[0], mut w)
+        }
+    }
+    w.end_object()
+}
+
+priv fn write_value(value: Value, mut w: std.json.Writer) {
+    match value {
+        .Null => w.null(),
+        .Bool(yes) => w.bool(yes),
+        .Int(n) => w.i64(n),
+        .Number(x) => write_number(x, mut w),
+        .Text(text) => w.str(text),
+        .Bytes(data) => w.str(std.enc.base64_str(data, .Standard)),
+        .Picture(p) => {
+            w.begin_object()
+            w.field_str("format", p.format)
+            field_text(mut w, "type", p.role)
+            field_text(mut w, "description", p.description)
+            if p.size is .Some(size) {
+                w.field_u64("width", size.width.to_u64())
+                w.field_u64("height", size.height.to_u64())
+                w.field_u64("colour_depth", size.depth.to_u64())
+                w.field_u64("indexed_color", size.colors.to_u64())
+            }
+            w.field_str("data", std.enc.base64_str(p.data, .Standard))
+            w.end_object()
+        },
+        .List(values) => {
+            w.begin_array()
+            for x in values { write_value(x, mut w) }
+            w.end_array()
+        },
+        .Object(fields) => {
+            w.begin_object()
+            for f in fields {
+                w.key(f.key)
+                write_value(f.value, mut w)
+            }
+            w.end_object()
+        },
+    }
+}

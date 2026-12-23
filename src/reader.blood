@@ -1,0 +1,58 @@
+/// A cursor over bytes. Reading past the end fails instead of trapping, so parsers need no bounds checks of their own.
+namespace bloodtag
+
+/// Why a parser gave up.
+pub enum Stop {
+    /// The data ended early.
+    End
+    Invalid { reason: str }
+}
+
+@derive(Copy)
+struct Reader { data: [u8], at: u64 = 0 }
+
+fn Reader.new(data: [u8]) -> Reader { Reader { data } }
+
+fn Reader.left(r: Reader) -> u64 { if r.at < r.data.len() { r.data.len() - r.at } else { 0 } }
+
+fn Reader.take(mut r: Reader, n: u64) -> [u8] fails { Stop } {
+    if n > r.left() { fail Stop.End }
+    let taken = r.data[r.at..r.at + n]
+    r.at += n
+    taken
+}
+
+/// The next `n` bytes, or as many as there are.
+fn Reader.take_most(mut r: Reader, n: u64) -> [u8] {
+    let from = r.at
+    r.skip(n)
+    r.data[from..r.at]
+}
+
+/// The body of a RIFF chunk. The next one starts at an even position.
+fn Reader.take_chunk(mut r: Reader, size: u64) -> [u8] {
+    let from = r.at
+    r.skip(size)
+    let to = r.at
+    r.skip(size & 1)
+    r.data[from..to]
+}
+
+/// Go forward by `n` bytes, or to the end.
+fn Reader.skip(mut r: Reader, n: u64) { r.at += std.num.min(n, r.left()) }
+
+/// Whether `text` comes next.
+fn Reader.sees(r: Reader, text: str) -> bool { starts_with(r.data[std.num.min(r.at, r.data.len())..r.data.len()], text) }
+
+fn Reader.u8(mut r: Reader) -> u8 fails { Stop } { r.take(1)?[0] }
+fn Reader.u16_be(mut r: Reader) -> u16 fails { Stop } { std.bytes.load_u16_be(r.take(2)?, 0) }
+fn Reader.u16_le(mut r: Reader) -> u16 fails { Stop } { std.bytes.load_u16_le(r.take(2)?, 0) }
+fn Reader.u24_be(mut r: Reader) -> u32 fails { Stop } { std.bytes.load_u24_be(r.take(3)?, 0) }
+fn Reader.u32_be(mut r: Reader) -> u32 fails { Stop } { std.bytes.load_u32_be(r.take(4)?, 0) }
+fn Reader.u32_le(mut r: Reader) -> u32 fails { Stop } { std.bytes.load_u32_le(r.take(4)?, 0) }
+fn Reader.u64_be(mut r: Reader) -> u64 fails { Stop } { std.bytes.load_u64_be(r.take(8)?, 0) }
+
+fn starts_with(data: [u8], text: str) -> bool {
+    let prefix: [u8] = text
+    data.len() >= prefix.len() && data[0..prefix.len()] == prefix
+}

@@ -1,0 +1,182 @@
+/// Text encodings, and JavaScript's lenient ways to read numbers, which music-metadata relies on.
+namespace bloodtag
+
+@derive(Copy, Eq)
+enum Encoding { Latin1, Utf16, Utf16Be, Utf8 }
+
+/// The size of the NUL that ends a string.
+fn Encoding.nul(e: Encoding) -> u64 {
+    match e {
+        .Utf16 | .Utf16Be => 2,
+        .Latin1 | .Utf8 => 1,
+    }
+}
+
+fn latin1(data: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    for byte in data { let _ = out.push_scalar(byte.to_u32()) }
+    out.into_str_lossy()
+}
+
+priv fn utf16(data: [u8], big_endian: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let i = 0u64
+    while i + 2 <= data.len() {
+        let high = utf16_unit(data, i, big_endian)
+        i += 2
+        let scalar = high
+        if high >= 0xd800 && high < 0xe000 {
+            scalar = 0xfffd
+            if high < 0xdc00 && i + 2 <= data.len() {
+                let low = utf16_unit(data, i, big_endian)
+                if low >= 0xdc00 && low < 0xe000 {
+                    scalar = 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00)
+                    i += 2
+                }
+            }
+        }
+        let _ = out.push_scalar(scalar)
+    }
+    out.into_str_lossy()
+}
+
+priv fn utf16_unit(data: [u8], at: u64, big_endian: bool) -> u32 {
+    (if big_endian { std.bytes.load_u16_be(data, at) } else { std.bytes.load_u16_le(data, at) }).to_u32()
+}
+
+fn decode(data: [u8], encoding: Encoding) -> str {
+    let rest = data
+    let big_endian = encoding == .Utf16Be
+    // Some taggers write the byte order mark twice, or in front of text that is not UTF-16.
+    while starts_with_bytes(rest, 0xff, 0xfe) {
+        rest = rest[2..rest.len()]
+        big_endian = false
+    }
+    match encoding {
+        .Latin1 => latin1(rest),
+        .Utf8 => std.text.from_utf8_lossy(rest),
+        .Utf16 | .Utf16Be => {
+            if starts_with_bytes(rest, 0xfe, 0xff) { utf16(rest[2..rest.len()], true) } else { utf16(rest, big_endian) }
+        },
+    }
+}
+
+priv fn starts_with_bytes(data: [u8], a: u8, b: u8) -> bool { data.len() >= 2 && data[0] == a && data[1] == b }
+
+/// Text of an unstated encoding: UTF-8 if it can be, or else Latin-1.
+fn guess_text(data: [u8]) -> str { if std.bytes.is_valid_utf8(data) { std.text.from_utf8_lossy(data) } else { latin1(data) } }
+
+/// The position of the NUL that ends the string at `from`, or the end of `data`.
+fn find_nul(data: [u8], from: u64, encoding: Encoding) -> u64 {
+    if from >= data.len() { return data.len() }
+    if encoding.nul() == 1 { return std.bytes.find_byte(data, from, data.len(), 0) }
+    let at = from
+    while at + 2 <= data.len() {
+        if data[at] == 0 && data[at + 1] == 0 { return at }
+        at += 2
+    }
+    data.len()
+}
+
+/// `data` up to its first NUL.
+fn until_nul(data: [u8]) -> [u8] { data[0..find_nul(data, 0, .Latin1)] }
+
+fn trim_nuls(data: [u8]) -> [u8] {
+    let from = 0u64
+    let to = data.len()
+    while from < to && data[from] == 0 { from += 1 }
+    while to > from && data[to - 1] == 0 { to -= 1 }
+    data[from..to]
+}
+
+fn trim_end_nuls(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == 0 { end -= 1 }
+    text[0..end].clone()
+}
+
+/// Remove what JavaScript considers white space from both ends.
+fn trim(text: str) -> str {
+    let data: [u8] = text
+    let from = 0u64
+    while from < data.len() {
+        let size = space_at(data, from)
+        if size == 0 { break }
+        from += size
+    }
+    let to = data.len()
+    while to > from {
+        let start = to - 1
+        while start > from && (data[start] & 0xc0) == 0x80 { start -= 1 }
+        if space_at(data, start) != to - start { break }
+        to = start
+    }
+    text[from..to].clone()
+}
+
+/// The size of the white space at `at`, zero if there is none.
+priv fn space_at(data: [u8], at: u64) -> u64 {
+    let first = data[at]
+    if first == ' ' || (first >= 9 && first <= 13) { return 1 }
+    if first < 0xc2 { return 0 }
+    let decoded = std.bytes.decode_utf8_at(data, at) catch { std.Malformed { .. } => { return 0 } }
+    let space = match decoded.c {
+        0xa0 | 0x1680 | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff => true,
+        c => c >= 0x2000 && c <= 0x200a,
+    }
+    if space { decoded.len } else { 0 }
+}
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// The whole number that `text` starts with, like `parseInt(text, 10)`.
+fn leading_int(text: str) -> Option<i64> {
+    let data: [u8] = trim(text)
+    let at = 0u64
+    let negative = data.len() > 0 && data[0] == '-'
+    if negative || (data.len() > 0 && data[0] == '+') { at = 1 }
+    if at >= data.len() || !is_digit(data[at]) { return .None }
+    let value = 0i64
+    while at < data.len() && is_digit(data[at]) {
+        // Beyond this JavaScript would lose digits as well.
+        if value < 1i64 << 53 { value = value * 10 + (data[at] - '0').to_i64() }
+        at += 1
+    }
+    .Some(if negative { -value } else { value })
+}
+
+/// The number that `text` starts with, like `parseFloat(text)`.
+fn leading_float(text: str) -> Option<f64> {
+    let trimmed = trim(text)
+    let data: [u8] = trimmed
+    let at = 0u64
+    if data.len() > 0 && (data[0] == '-' || data[0] == '+') { at = 1 }
+    let digits = 0u64
+    while at < data.len() && is_digit(data[at]) {
+        at += 1
+        digits += 1
+    }
+    if at < data.len() && data[at] == '.' {
+        let point = at
+        at += 1
+        while at < data.len() && is_digit(data[at]) {
+            at += 1
+            digits += 1
+        }
+        if at == point + 1 { at = point }
+    }
+    if digits == 0 { return .None }
+    if at < data.len() && (data[at] == 'e' || data[at] == 'E') {
+        let exponent = at + 1
+        if exponent < data.len() && (data[exponent] == '-' || data[exponent] == '+') { exponent += 1 }
+        if exponent < data.len() && is_digit(data[exponent]) {
+            while exponent < data.len() && is_digit(data[exponent]) { exponent += 1 }
+            at = exponent
+        }
+    }
+    // Leading signs and bare points are not to every parser's taste.
+    let negative = data[0] == '-'
+    let from: u64 = if negative || data[0] == '+' { 1 } else { 0 }
+    let value = std.num.parse_f64("0${trimmed[from..at]}") catch { std.Malformed { .. } => { return .None } }
+    .Some(if negative { -value } else { value })
+}

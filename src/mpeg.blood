@@ -1,0 +1,290 @@
+/// MP3 (and layers I and II) and raw AAC (ADTS).
+namespace bloodtag
+
+priv struct FrameHeader {
+    /// 1, 2, or 2.5 for MPEG audio; 2 or 4 for AAC.
+    version: str
+    /// 0 for AAC.
+    layer: u64
+    bitrate: u64
+    sample_rate: u64
+    channels: u64
+    crc: bool
+    padded: bool
+    /// Of AAC: which profile it is.
+    profile: u64
+}
+
+/// In kbit/s, by version (1, or 2 and 2.5), layer, and index.
+priv const BITRATES: [u64; 90] = [
+    0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448,
+    0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384,
+    0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256,
+    0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160,
+    0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160,
+]
+
+priv const AAC_RATES: [u64; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+priv const AAC_CHANNELS: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 8]
+priv const AAC_PROFILES: [str; 4] = ["AAC Main", "AAC LC", "AAC SSR", "AAC LTP"]
+
+/// The four bytes at `at`, if they make sense.
+priv fn read_header(data: [u8], at: u64) -> Option<FrameHeader> {
+    if at + 4 > data.len() || data[at] != 0xff || (data[at + 1] & 0xe0) != 0xe0 { return .None }
+    let word = std.bytes.load_u32_be(data, at).to_u64()
+    let version = (word >> 19) & 3
+    let layer = (4 - ((word >> 17) & 3)) & 3
+    let crc = ((word >> 16) & 1) == 0
+    if version > 1 && layer == 0 {
+        let rate = (word >> 10) & 15
+        let channels = AAC_CHANNELS[(word >> 6) & 7]
+        if rate >= AAC_RATES.len() || channels == 0 { return .None }
+        return .Some(FrameHeader {
+            version: if version == 2 { "4" } else { "2" }
+            layer, bitrate: 0, sample_rate: AAC_RATES[rate], channels, crc, padded: false, profile: (word >> 14) & 3
+        })
+    }
+    let bitrate = (word >> 12) & 15
+    let rate = (word >> 10) & 3
+    if version == 1 || layer == 0 || bitrate == 0 || bitrate == 15 || rate == 3 { return .None }
+    let base = [44100u64, 48000u64, 32000u64][rate]
+    .Some(FrameHeader {
+        version: match version { 3 => "1", 2 => "2", _ => "2.5" }
+        layer
+        bitrate: BITRATES[(if version == 3 { layer - 1 } else { layer + 2 }) * 15 + bitrate] * 1000
+        sample_rate: match version { 3 => base, 2 => base / 2, _ => base / 4 }
+        channels: if ((word >> 6) & 3) == 3 { 1 } else { 2 }
+        crc
+        padded: ((word >> 9) & 1) == 1
+        profile: 0
+    })
+}
+
+priv fn FrameHeader.samples(h: FrameHeader) -> u64 {
+    match h.layer {
+        1 => 384,
+        3 => if h.version == "1" { 1152 } else { 576 },
+        0 => 1024,
+        _ => 1152,
+    }
+}
+
+/// The size of the frame, header included. Not known from the header alone for AAC.
+priv fn FrameHeader.size(h: FrameHeader) -> u64 {
+    // Layer I counts in units of four bytes, but music-metadata does not round to them.
+    h.samples() * h.bitrate / 8 / h.sample_rate + (if !h.padded { 0 } else if h.layer == 1 { 4 } else { 1 })
+}
+
+/// What sits between the header and where a Xing header would be.
+priv fn FrameHeader.side_info(h: FrameHeader) -> u64 {
+    if h.layer != 3 { return 2 }
+    if h.version == "1" { if h.channels == 1 { 17 } else { 32 } } else if h.channels == 1 { 9 } else { 17 }
+}
+
+/// Whether `data` starts with a frame that another one follows, or with one that fills the file.
+fn looks_like_mpeg(data: [u8]) -> bool {
+    let .Some(h) = read_header(data, 0) else { return false }
+    let size = if h.layer == 0 { if data.len() < 7 { return false }; aac_frame_size(data, 0) } else { h.size() }
+    size > 4 && (size >= data.len() || read_header(data, size) is .Some(_))
+}
+
+priv fn aac_frame_size(data: [u8], at: u64) -> u64 {
+    ((data[at + 3] & 3).to_u64() << 11) | (data[at + 4].to_u64() << 3) | (data[at + 5].to_u64() >> 5)
+}
+
+/// Walks from frame to frame.
+priv struct Walk {
+    r: Reader
+    /// Since the last loss of synchronization.
+    frames: u64 = 0
+    /// How many there were when synchronizing last.
+    synced_at: Option<u64> = .None
+    /// Where the first frame is.
+    start: u64 = 0
+    /// The size of the last frame.
+    frame_size: u64 = 0
+    samples_per_frame: u64 = 0
+    /// The bitrate of all frames, zero once they differ.
+    bitrate: Option<u64> = .None
+    /// The size of all AAC frames.
+    total: u64 = 0
+    /// Whether frames are being counted to learn the duration.
+    counting: bool = false
+}
+
+/// Go to the next byte that looks like the start of a frame. `false` at the end.
+priv fn Walk.sync(mut w: Walk) -> bool {
+    let data = w.r.data
+    let at = w.r.at
+    loop {
+        // What is left could at best be a tag.
+        if at + 163 >= data.len() { return false }
+        let end = std.num.min(at + 1024, data.len())
+        let mark = std.bytes.find_byte(data, at, end, 0xff)
+        if mark + 1 >= data.len() { return false }
+        if mark == end {
+            at = end
+            continue
+        }
+        if (data[mark + 1] & 0xe0) == 0xe0 {
+            w.r.at = mark
+            break
+        }
+        at = mark + 1
+    }
+    if w.synced_at == .Some(w.frames) { w.frames = 0 }
+    w.synced_at = .Some(w.frames)
+    true
+}
+
+/// Read the audio frames of `r`, which may start with an ID3v2 tag.
+fn read_mpeg(mut m: Metadata, r: Reader) fails { Stop } {
+    m.format.lossless = .Some(false)
+    let w = Walk { r }
+    let known = try { w.run(mut m)? } catch { Stop.End => false, _ => ? }
+    let end = w.r.at
+    if !known && w.counting { set_samples(mut m, w.frames * w.samples_per_frame) }
+    read_trailing_tags(mut m, r.data, end)?
+
+    // The size of the audio tells what the frames that were read did not.
+    let size = r.data.len() - w.start - (if m.has_kind(.Id3v1) { 128 } else { 0 })
+    let profile = m.format.codec_profile ?? ""
+    if (m.format.duration ?? 0.0) > 0.0 {
+        if profile.starts_with("V") { m.format.bitrate = .Some(size.to_f64() * 8.0 / (m.format.duration ?? 1.0)) }
+    } else if profile == "CBR" && w.frame_size > 0 && w.samples_per_frame > 0 {
+        set_samples(mut m, std.f64.round(size.to_f64() / w.frame_size.to_f64()).to_u64() * w.samples_per_frame)
+    }
+}
+
+priv fn set_samples(mut m: Metadata, samples: u64) {
+    m.format.samples = .Some(samples.to_f64())
+    m.format.duration = .Some(samples.to_f64() / (m.format.sample_rate ?? 1.0))
+}
+
+/// Read frames until everything is known (`true`) or there are no more.
+priv fn Walk.run(mut w: Walk, mut m: Metadata) -> bool fails { Stop } {
+    let complained = false
+    loop {
+        if !w.sync() { return false }
+        if w.frames == 0 { w.start = w.r.at }
+        let .Some(h) = read_header(w.r.data, w.r.at) else {
+            if !complained { m.warn("MPEG: skipped something that is not a frame") }
+            complained = true
+            w.r.skip(2)
+            continue
+        }
+        w.frames += 1
+        m.format.sample_rate = .Some(h.sample_rate.to_f64())
+        if h.layer == 0 {
+            m.format.container = .Some("ADTS/MPEG-${h.version}")
+            m.format.codec = .Some("AAC")
+            if w.aac_frame(mut m, h)? { return true }
+        } else {
+            m.format.container = .Some("MPEG")
+            m.format.codec = .Some("MPEG ${h.version} Layer ${h.layer}")
+            if w.mpeg_frame(mut m, h)? { return true }
+        }
+    }
+}
+
+priv fn Walk.aac_frame(mut w: Walk, mut m: Metadata, h: FrameHeader) -> bool fails { Stop } {
+    let at = w.r.at
+    let _ = w.r.take(7)?
+    let size = aac_frame_size(w.r.data, at)
+    w.total += size
+    w.samples_per_frame = h.samples()
+    let bytes_per_frame = w.total.to_f64() / w.frames.to_f64()
+    m.format.bitrate = .Some(8.0 * bytes_per_frame * (h.sample_rate.to_f64() / 1024.0) + 0.5)
+    w.r.skip(if size > 7 { size - 7 } else { 1 })
+    if w.frames == 3 {
+        m.format.codec_profile = .Some(AAC_PROFILES[h.profile].clone())
+        m.format.channels = .Some(h.channels)
+        if !m.options.duration { return true }
+        w.counting = true
+    }
+    false
+}
+
+priv fn Walk.mpeg_frame(mut w: Walk, mut m: Metadata, h: FrameHeader) -> bool fails { Stop } {
+    let end = w.r.at + h.size()
+    w.r.skip(4)
+    w.frame_size = h.size()
+    m.format.channels = .Some(h.channels)
+    m.format.bitrate = .Some(h.bitrate.to_f64())
+    w.bitrate = if w.bitrate is .None || w.bitrate == .Some(h.bitrate) { .Some(h.bitrate) } else { .Some(0) }
+    if w.frames == 3 {
+        if w.bitrate != .Some(0) {
+            // The size of the file will tell the duration.
+            w.samples_per_frame = h.samples()
+            m.format.codec_profile = .Some("CBR")
+            return true
+        }
+        if m.format.duration is .Some(_) || !m.options.duration { return true }
+    }
+    if w.frames == 4 && m.options.duration {
+        w.samples_per_frame = h.samples()
+        w.counting = true
+    }
+    if w.frames > 1 && h.crc { let _ = w.r.take(2)? }
+    let _ = w.r.take(h.side_info())?
+    match latin1(w.r.take(4)?) {
+        "Info" => {
+            m.format.codec_profile = .Some("CBR")
+            if w.xing(mut m, h)? { return false }
+        },
+        "Xing" => {
+            m.format.codec_profile = .Some("VBR")
+            if w.xing(mut m, h)? { return false }
+        },
+        "LAME" => {
+            if w.r.at + 6 <= end { m.format.tool = .Some("LAME ${ascii(w.r.take(6)?)}") }
+        },
+        _ => {},
+    }
+    if w.r.at < end { w.r.skip(end - w.r.at) }
+    false
+}
+
+priv fn ascii(data: [u8]) -> str { latin1(trim_nuls(data)) }
+
+/// Read what follows `Xing` or `Info` in the first frame. Returns whether that tells the duration.
+priv fn Walk.xing(mut w: Walk, mut m: Metadata, h: FrameHeader) -> bool fails { Stop } {
+    let flags = w.r.u32_be()?
+    let frames = if (flags & 1) != 0 { w.r.u32_be()? } else { 0 }
+    let bytes = if (flags & 2) != 0 { w.r.u32_be()? } else { 0 }
+    if (flags & 4) != 0 { let _ = w.r.take(100)? }
+    if (flags & 8) != 0 {
+        let quality = w.r.u32_be()?
+        if m.format.codec_profile == .Some("VBR") && quality <= 100 {
+            m.format.codec_profile = .Some("V${(100 - quality) / 10}")
+        }
+    }
+    if w.r.sees("LAME") {
+        w.r.skip(4)
+        let version = ascii(w.r.take(5)?)
+        m.format.tool = .Some("LAME $version")
+        if has_gain(version) {
+            let lame = w.r.take(27)?
+            let peak = std.bytes.load_u32_be(lame, 2)
+            m.format.track_peak_level = if peak == 0 { .None } else { .Some(peak.to_f64() / 8388608.0) }
+            if read_gain(std.bytes.load_u16_be(lame, 6)) is .Some(gain) { m.format.track_gain = .Some(gain) }
+            if read_gain(std.bytes.load_u16_be(lame, 8)) is .Some(gain) { m.format.album_gain = .Some(gain) }
+        }
+    }
+    if frames > 0 { m.format.duration = .Some((frames.to_u64() * h.samples()).to_f64() / h.sample_rate.to_f64()) }
+    frames > 0 && bytes > 0
+}
+
+/// LAME writes gains since version 3.90.
+priv fn has_gain(version: str) -> bool {
+    let parts = std.text.split(version, ".")
+    parts.len() >= 2 && (leading_int(parts[0]) ?? 0) >= 3 && (leading_int(parts[1]) ?? 0) >= 90
+}
+
+/// Three bits of type, three of origin, a sign, and tenths of decibels.
+priv fn read_gain(bits: u16) -> Option<f64> {
+    if (bits >> 13) == 0 { return .None }
+    let gain = (bits & 0x1ff).to_f64() / 10.0
+    .Some(if (bits & 0x200) != 0 { -gain } else { gain })
+}

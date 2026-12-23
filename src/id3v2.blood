@@ -1,0 +1,370 @@
+/// ID3v2.2, 2.3 and 2.4.
+namespace bloodtag
+
+const PICTURE_ROLES: [str; 21] = [
+    "Other", "32x32 pixels 'file icon' (PNG only)", "Other file icon", "Cover (front)", "Cover (back)",
+    "Leaflet page", "Media (e.g. label side of CD)", "Lead artist/lead performer/soloist", "Artist/performer",
+    "Conductor", "Band/Orchestra", "Composer", "Lyricist/text writer", "Recording Location", "During recording",
+    "During performance", "Movie/video screen capture", "A bright coloured fish", "Illustration",
+    "Band/artist logotype", "Publisher/Studio logotype",
+]
+
+fn picture_role(code: u64) -> Option<str> { if code < PICTURE_ROLES.len() { .Some(PICTURE_ROLES[code].clone()) } else { .None } }
+
+/// Read the tag at `r`, which starts with `ID3`.
+fn read_id3v2(mut m: Metadata, mut r: Reader) fails { Stop } {
+    let header = r.take(10)?
+    let version = header[3]
+    let kind: TagKind = match version {
+        2 => .Id3v22,
+        3 => .Id3v23,
+        4 => .Id3v24,
+        _ => { fail Stop.Invalid { reason: "unknown ID3v2 version $version" } },
+    }
+    let flags = header[5]
+    let size = read_syncsafe(header, 6)
+    let body = r.take(size)?
+    let whole: Vec<u8> = []
+    // Until ID3v2.4, which does it to each frame, a NUL was put after each 0xff in the whole tag.
+    if version < 4 && (flags & 0x80) != 0 {
+        whole = without_stuffing(body)
+        body = whole
+    }
+    let frames = Reader.new(body)
+    if (flags & 0x40) != 0 && version > 2 {
+        // Only ID3v2.4 includes these four bytes in the size of the extended header.
+        let extra = if version == 4 { read_syncsafe(frames.take(4)?, 0) } else { frames.u32_be()?.to_u64() + 4 }
+        frames.skip(if extra > 4 { extra - 4 } else { 0 })
+    }
+    read_frames(mut m, kind, version, mut frames)
+}
+
+/// Four groups of seven bits.
+priv fn read_syncsafe(data: [u8], at: u64) -> u64 {
+    let size = 0u64
+    for byte in data[at..at + 4] { size = (size << 7) | (byte & 0x7f).to_u64() }
+    size
+}
+
+priv fn without_stuffing(data: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(data.len())
+    let at = 0u64
+    while at < data.len() {
+        let mark = std.bytes.find_byte(data, at, data.len(), 0xff)
+        let end = std.num.min(mark + 1, data.len())
+        out.push_bytes(data[at..end])
+        at = if end < data.len() && data[end] == 0 { end + 1 } else { end }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct FrameFlags { unsynchronized: bool, sized: bool }
+
+/// The name, size and flags of the next frame.
+priv fn read_frame_header(mut r: Reader, version: u8) -> (str, u64, FrameFlags) fails { Stop } {
+    let none = FrameFlags { unsynchronized: false, sized: false }
+    if version == 2 { return (latin1(r.take(3)?), r.u24_be()?.to_u64(), none) }
+    let id = latin1(r.take(4)?)
+    if version == 3 {
+        let size = r.u32_be()?.to_u64()
+        let _ = r.take(2)?
+        return (id, size, none)
+    }
+    let size = read_syncsafe(r.take(4)?, 0)
+    let flags = r.u16_be()?
+    (id, size, FrameFlags { unsynchronized: (flags & 2) != 0, sized: (flags & 1) != 0 })
+}
+
+priv fn read_frames(mut m: Metadata, kind: TagKind, version: u8, mut r: Reader) {
+    while r.left() > 0 {
+        // Padding.
+        if r.data[r.at] == 0 { return }
+        let (id, size, flags) = read_frame_header(mut r, version) catch { Stop.End | Stop.Invalid { .. } => {
+            m.warn("${kind.name()}: the last frame is cut off")
+            return
+        } }
+        for c in std.bytes.of_str(id) {
+            if !is_digit(c) && !std.text.is_ascii_upper(c) {
+                m.warn("${kind.name()}: invalid frame name $id")
+                break
+            }
+        }
+        let body = r.take_most(size)
+        let clean: Vec<u8> = []
+        if flags.unsynchronized {
+            clean = without_stuffing(body)
+            body = clean
+        }
+        // The size without stuffing or compression.
+        if flags.sized { body = body[std.num.min(4u64, body.len())..body.len()] }
+        if body.len() == 0 {
+            m.warn("${kind.name()}: frame $id is empty")
+            continue
+        }
+        read_frame(mut m, kind, id, body)
+    }
+}
+
+/// Split text into values: by NUL in ID3v2.4. Before that by slash, although NUL is not unheard of.
+priv fn split_values(kind: TagKind, text: str) -> Vec<str> {
+    let separator = if kind == .Id3v24 || text.contains("\u{0}") { "\u{0}" } else { "/" }
+    [trim(part) for part in std.text.split(text, separator)]
+}
+
+/// Cuts a frame into its fields.
+@derive(Copy)
+priv struct Fields { data: [u8], at: u64 }
+
+/// Text that ends with a NUL.
+priv fn Fields.text(mut f: Fields, encoding: Encoding) -> str {
+    let from = std.num.min(f.at, f.data.len())
+    let end = find_nul(f.data, from, encoding)
+    f.at = std.num.min(end + encoding.nul(), f.data.len())
+    decode(f.data[from..end], encoding)
+}
+
+priv fn Fields.rest(f: Fields) -> [u8] { f.data[std.num.min(f.at, f.data.len())..f.data.len()] }
+
+priv fn Fields.skip(mut f: Fields, n: u64) { f.at = std.num.min(f.at + n, f.data.len()) }
+
+priv fn field(key: str, move value: Value) -> Field { Field { key: key.clone(), value } }
+
+priv fn read_frame(mut m: Metadata, kind: TagKind, id: str, data: [u8]) {
+    let encoding: Encoding = match data[0] {
+        0 => .Latin1,
+        1 => .Utf16,
+        2 => .Utf16Be,
+        _ => .Utf8,
+    }
+    let f = Fields { data, at: 1 }
+    match id {
+        "TXXX" => {
+            let name = named(id, f.text(encoding))
+            for text in split_values(kind, trim_end_nuls(decode(f.rest(), encoding))) { m.add(kind, name, .Text(text.clone())) }
+        },
+        "PIC" | "APIC" => {
+            if m.options.skip_covers { return }
+            let format = ""
+            if id == "PIC" {
+                format = latin1(data[1..std.num.min(4u64, data.len())])
+                f.skip(3)
+            } else {
+                format = f.text(.Latin1)
+            }
+            format = std.text.lower(format)
+            if format == "jpg" || format == "png" { format = if format == "jpg" { "image/jpeg" } else { "image/png" } }
+            if f.rest().len() == 0 { return }
+            let role = picture_role(f.rest()[0].to_u64())
+            f.skip(1)
+            let description = f.text(encoding)
+            m.add(kind, id, .Picture(Picture { format, role, description: .Some(description), data: f.rest().to_vec() }))
+        },
+        "CNT" | "PCNT" => {
+            if data.len() < 4 { return }
+            let count = std.bytes.load_u32_be(data, 0).to_i64()
+            if count > 0 { m.add(kind, id, .Int(count)) }
+        },
+        "SYLT" => {
+            // Language, time stamp format, content type and a description. Then each line and when it is sung.
+            f.skip(5)
+            let _ = f.text(encoding)
+            while f.rest().len() > 0 {
+                m.add(kind, id, .Text(f.text(encoding)))
+                f.skip(4)
+            }
+        },
+        "ULT" | "USLT" | "COM" | "COMM" => {
+            let language = latin1(data[1..std.num.min(4u64, data.len())])
+            f.skip(3)
+            let description = f.text(encoding)
+            let text = trim_end_nuls(decode(f.rest(), encoding))
+            if id == "COM" {
+                m.add(kind, named(id, description), .Text(text))
+                return
+            }
+            let name = if id == "COMM" { named(id, description) } else { id.clone() }
+            m.add(kind, name, .Object([
+                field("language", .Text(language)), field("description", .Text(description)), field("text", .Text(text)),
+            ]))
+        },
+        "UFID" | "PRIV" => {
+            f.at = 0
+            let owner = f.text(.Latin1)
+            m.add(kind, id, .Object([
+                field("owner_identifier", .Text(owner)),
+                field(if id == "UFID" { "identifier" } else { "data" }, .Bytes(f.rest().to_vec())),
+            ]))
+        },
+        "POPM" => {
+            f.at = 0
+            let email = f.text(.Latin1)
+            let rest = f.rest()
+            if rest.len() == 0 { return }
+            let fields: Vec<Field> = [field("email", .Text(email)), field("rating", .Int(rest[0].to_i64()))]
+            if rest.len() >= 5 { fields.push(field("counter", .Int(std.bytes.load_u32_be(rest, 1).to_i64()))) }
+            m.add(kind, id, .Object(move fields))
+        },
+        "GEOB" => {
+            let mime = f.text(.Latin1)
+            let name = f.text(encoding)
+            let description = f.text(encoding)
+            m.add(kind, id, .Object([
+                field("type", .Text(mime)), field("filename", .Text(name)), field("description", .Text(description)),
+                field("data", .Bytes(f.rest().to_vec())),
+            ]))
+        },
+        "WCOM" | "WCOP" | "WOAF" | "WOAR" | "WOAS" | "WORS" | "WPAY" | "WPUB" => {
+            m.add(kind, id, .Text(trim_end_nuls(latin1(data))))
+        },
+        "WXXX" => {
+            let description = f.text(encoding)
+            m.add(kind, id, .Object([field("description", .Text(description)), field("url", .Text(latin1(f.rest())))]))
+        },
+        "WFD" | "WFED" => { m.add(kind, id, .Text(f.text(encoding))) },
+        "MCDI" => { m.add(kind, id, .Bytes(data.to_vec())) },
+        "IPLS" | "MVIN" | "MVNM" | "PCS" | "PCST" => { read_text_frame(mut m, kind, id, decode(f.rest(), encoding)) },
+        _ => { if id.starts_with("T") { read_text_frame(mut m, kind, id, decode(f.rest(), encoding)) } },
+    }
+}
+
+/// The name of a tag, of which there can be many that differ in their descriptions.
+priv fn named(id: str, description: str) -> str { if description.len() > 0 { "$id:$description" } else { id.clone() } }
+
+priv fn read_text_frame(mut m: Metadata, kind: TagKind, id: str, padded: str) {
+    let text = trim_end_nuls(padded)
+    match id {
+        "TMCL" | "TIPL" | "IPLS" => { m.add(kind, id, credits(split_values(kind, text))) },
+        "TRK" | "TRCK" | "TPOS" => { if text.len() > 0 { m.add(kind, id, .Text(text)) } },
+        "TCOM" | "TEXT" | "TOLY" | "TOPE" | "TPE1" | "TSRC" => {
+            for value in split_values(kind, text) { m.add(kind, id, .Text(value.clone())) }
+        },
+        "TCO" | "TCON" => {
+            for value in split_values(kind, text) {
+                for genre in read_genres(value) { m.add(kind, id, .Text(genre.clone())) }
+            }
+        },
+        "PCS" | "PCST" => { if text.len() == 0 || text.byte(0) == 0 { m.add(kind, id, .Int(1)) } },
+        _ => {
+            if kind == .Id3v24 {
+                for value in split_values(kind, text) { m.add(kind, id, .Text(value.clone())) }
+            } else {
+                m.add(kind, id, .Text(text))
+            }
+        },
+    }
+}
+
+/// Pairs of a role and the names of the people who had it.
+priv fn credits(entries: Vec<str>) -> Value {
+    let fields: Vec<Field> = []
+    let i = 0u64
+    while i + 1 < entries.len() {
+        let at = fields.find_index { f => f.key == entries[i] } ?? fields.len()
+        if at == fields.len() { fields.push(field(entries[i], .List([]))) }
+        let names: Vec<Value> = if fields[at].value is .List(known) { known.clone() } else { [] }
+        for name in std.text.split(entries[i + 1], ",") { names.push(.Text(name.clone())) }
+        fields[at].value = .List(move names)
+        i += 2
+    }
+    .Object(move fields)
+}
+
+/// `(17)`, `17`, `(RX)`, `(4)Eurodisco` or just a name. `((` stands for a parenthesis.
+fn read_genres(text: str) -> Vec<str> {
+    let genres: Vec<str> = []
+    let word = ""
+    let rest: view str = text
+    while rest.len() > 0 {
+        let open = std.text.find(rest, "(") ?? rest.len()
+        word.push(rest[0..open])
+        if open == rest.len() { break }
+        rest = rest[open + 1..rest.len()]
+        if rest.starts_with("(") {
+            word.push("(")
+            rest = rest[1..rest.len()]
+            continue
+        }
+        let close = std.text.find(rest, ")") ?? rest.len()
+        if close == rest.len() { break }
+        if word.len() > 0 { genres.push(std.mem.take(mut word)) }
+        match rest[0..close] {
+            "RX" => { genres.push("Remix") },
+            "CR" => { genres.push("Cover") },
+            code => { if numbered_genre(code) is .Some(name) { genres.push(name.clone()) } },
+        }
+        rest = rest[close + 1..rest.len()]
+    }
+    if word.len() > 0 {
+        if genres.is_empty() && is_number(word) {
+            if numbered_genre(word) is .Some(name) { genres.push(name.clone()) }
+        } else {
+            genres.push(word)
+        }
+    }
+    genres
+}
+
+priv fn is_number(text: str) -> bool {
+    for c in std.bytes.of_str(text) { if !is_digit(c) { return false } }
+    text.len() > 0
+}
+
+priv fn numbered_genre(code: str) -> Option<str> {
+    if !is_number(code) { return .None }
+    genre_name((leading_int(code) ?? 0).to_u64())
+}
+
+/// Turn a frame into what common tags are made from. The name gets what tells frames of the same type apart.
+fn adapt_id3(mut name: str, move value: Value) -> Value {
+    match name {
+        "UFID" => {
+            let owner = object_text(value, "owner_identifier")
+            if owner == "http://musicbrainz.org" {
+                name = "UFID:$owner"
+                return .Text(latin1(object_bytes(value, "identifier")))
+            }
+        },
+        "PRIV" => {
+            let owner = object_text(value, "owner_identifier")
+            // From Windows Media Player.
+            if owner == "AverageLevel" || owner == "PeakValue" {
+                name = "PRIV:$owner"
+                let data = object_bytes(value, "data")
+                return if data.len() == 4 { .Int(std.bytes.load_u32_le(data, 0).to_i64()) } else { .Null }
+            }
+        },
+        "COMM" => { return .Text(object_text(value, "text")) },
+        "POPM" => {
+            let score: Option<f64> = .None
+            if value is .Object(fields) {
+                for i in 0..fields.len() {
+                    if fields[i].key == "rating" {
+                        if fields[i].value is .Int(n) { if n > 0 { score = .Some((n - 1).to_f64() / 254.0) } }
+                    }
+                }
+            }
+            return rating(object_text(value, "email"), score)
+        },
+        _ => {},
+    }
+    value
+}
+
+priv fn object_text(value: Value, key: str) -> str {
+    if value is .Object(fields) {
+        for i in 0..fields.len() {
+            if fields[i].key == key { if fields[i].value is .Text(text) { return text.clone() } }
+        }
+    }
+    ""
+}
+
+priv fn object_bytes(value: Value, key: str) -> Vec<u8> {
+    if value is .Object(fields) {
+        for i in 0..fields.len() {
+            if fields[i].key == key { if fields[i].value is .Bytes(data) { return data.clone() } }
+        }
+    }
+    []
+}

@@ -1,0 +1,160 @@
+/// Ogg: Vorbis, Opus, Speex, and Theora video as far as music-metadata goes.
+namespace bloodtag
+
+@derive(Copy)
+priv struct Page {
+    /// 1 if it continues a packet, 2 for the first page of a stream, 4 for the last.
+    flags: u8
+    /// The number of samples up to the end of this page, or all ones.
+    granule: u64
+    serial: u32
+    segments: [u8]
+    body: u64
+    end: u64
+}
+
+/// The page at `at`. Its end can be past that of the data.
+priv fn read_page(data: [u8], at: u64) -> Option<Page> {
+    if at + 27 > data.len() || std.bytes.load_u32_be(data, at) != 0x4f676753 || data[at + 4] != 0 { return .None }
+    let body = at + 27 + data[at + 26].to_u64()
+    if body > data.len() { return .None }
+    let size = 0u64
+    for length in data[at + 27..body] { size += length.to_u64() }
+    .Some(Page {
+        flags: data[at + 5]
+        granule: std.bytes.load_u64_le(data, at + 6)
+        serial: std.bytes.load_u32_le(data, at + 14)
+        segments: data[at + 27..body]
+        body
+        end: body + size
+    })
+}
+
+/// The first two packets of a stream: what it is, and comments.
+priv struct Head {
+    first: Vec<u8> = []
+    comments: Vec<u8> = []
+    /// Where the audio starts.
+    end: u64 = 0
+}
+
+priv fn read_head(data: [u8], serial: u32) -> Head {
+    let head = Head {}
+    let packets = 0u64
+    let at = 0u64
+    while read_page(data, at) is .Some(page) {
+        if page.end > data.len() { break }
+        at = page.end
+        if page.serial != serial { continue }
+        let from = page.body
+        for length in page.segments {
+            let part = data[from..from + length.to_u64()]
+            from += length.to_u64()
+            if packets == 0 { head.first.push_bytes(part) } else { head.comments.push_bytes(part) }
+            if length < 255 { packets += 1 }
+            if packets == 2 {
+                head.end = at
+                return head
+            }
+        }
+    }
+    head.end = std.num.min(at, data.len())
+    head
+}
+
+/// The number of samples in the stream `serial`, which is in the last page that has it.
+priv fn last_granule(data: [u8], serial: u32, from: u64) -> Option<u64> {
+    // Look near the end first. A page has at most 65,307 bytes.
+    let near = if data.len() > 2 * 65307 { data.len() - 2 * 65307 } else { 0 }
+    let start = std.num.max(near, from)
+    loop (start: u64 = start) {
+        let found: Option<u64> = .None
+        let foreign = false
+        let at = start
+        loop {
+            at = std.bytes.find(data, at, data.len(), "OggS")
+            if at >= data.len() { break }
+            if read_page(data, at) is .Some(page) {
+                if page.serial != serial { foreign = true }
+                if page.serial == serial && page.granule != std.u64.MAX { found = .Some(page.granule) }
+                // Songs joined into one file: the first one is what the tags are about.
+                if page.serial == serial && (page.flags & 4) != 0 { break }
+                at = std.num.min(page.end, data.len())
+            } else {
+                at += 4
+            }
+        }
+        if (found is .Some(_) && !foreign) || start <= from { break found }
+        continue(from)
+    }
+}
+
+fn read_ogg(mut m: Metadata, data: [u8]) fails { Stop } {
+    m.format.container = .Some("Ogg")
+    // All streams start before any goes on. Take the first with audio.
+    let at = 0u64
+    let streams = 0u64
+    let video: Option<Head> = .None
+    while read_page(data, at) is .Some(page) {
+        if (page.flags & 2) == 0 || streams == 16 { break }
+        streams += 1
+        at = page.end
+        let head = read_head(data, page.serial)
+        if starts_with(head.first, "\u{1}vorbis") {
+            read_vorbis(mut m, head.first)?
+            read_comments(mut m, mut Reader.new(head.comments[std.num.min(7u64, head.comments.len())..head.comments.len()]))
+        } else if starts_with(head.first, "OpusHead") {
+            read_opus(mut m, data, head, page.serial)?
+            return
+        } else if starts_with(head.first, "Speex   ") {
+            read_speex(mut m, head.first)?
+            read_comments(mut m, mut Reader.new(head.comments))
+        } else {
+            if head.first.len() >= 40 && head.first[0] == 0x80 && head.first[1..7] == b"theora" { video = .Some(move head) }
+            continue
+        }
+        if last_granule(data, page.serial, head.end) is .Some(samples) {
+            m.format.samples = .Some(samples.to_f64())
+            let rate = m.format.sample_rate ?? 0.0
+            if rate > 0.0 { m.format.duration = .Some(samples.to_f64() / rate) }
+        }
+        return
+    }
+    let .Some(head) = move video else { fail Stop.Invalid { reason: "no known audio codec in this Ogg file" } }
+    m.format.codec = .Some("Theora")
+    m.format.bitrate = .Some(std.bytes.load_u24_be(head.first, 37).to_f64())
+}
+
+priv fn read_vorbis(mut m: Metadata, packet: [u8]) fails { Stop } {
+    if packet.len() < 30 { fail Stop.End }
+    m.format.codec = .Some("Vorbis I")
+    m.format.channels = .Some(packet[11].to_u64())
+    m.format.sample_rate = .Some(std.bytes.load_u32_le(packet, 12).to_f64())
+    m.format.bitrate = .Some(std.bytes.load_u32_le(packet, 20).to_f64())
+}
+
+priv fn read_opus(mut m: Metadata, data: [u8], head: Head, serial: u32) fails { Stop } {
+    if head.first.len() < 19 { fail Stop.End }
+    m.format.codec = .Some("Opus")
+    m.format.channels = .Some(head.first[9].to_u64())
+    // Of what was encoded. Opus itself always counts 48,000 samples per second.
+    m.format.sample_rate = .Some(std.bytes.load_u32_le(head.first, 12).to_f64())
+    if starts_with(head.comments, "OpusTags") {
+        read_comments(mut m, mut Reader.new(head.comments[8..head.comments.len()]))
+    }
+    let .Some(end) = last_granule(data, serial, head.end) else { return }
+    let skipped = std.bytes.load_u16_le(head.first, 10).to_u64()
+    let samples = if end > skipped { (end - skipped).to_f64() } else { 0.0 }
+    m.format.samples = .Some(samples)
+    m.format.duration = .Some(samples / 48000.0)
+    if samples > 0.0 { m.format.bitrate = .Some((data.len() - head.end).to_f64() * 8.0 * 48000.0 / samples) }
+}
+
+priv fn read_speex(mut m: Metadata, packet: [u8]) fails { Stop } {
+    if packet.len() < 80 { fail Stop.End }
+    m.format.codec = .Some("Speex ${latin1(until_nul(packet[8..28]))}")
+    m.format.channels = .Some(std.bytes.load_u32_le(packet, 48).to_u64())
+    m.format.sample_rate = .Some(std.bytes.load_u32_le(packet, 36).to_f64())
+    let bitrate = std.bytes.load_i32_le(packet, 52)
+    if bitrate != -1 { m.format.bitrate = .Some(bitrate.to_f64()) }
+}

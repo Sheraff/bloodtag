@@ -1,0 +1,68 @@
+/// ID3v1, and finding what else is at the end of a file: Lyrics3 and APEv2 tags come before it.
+namespace bloodtag
+
+/// Numbered genres, as ID3v1, ID3v2 and MP4 refer to them.
+const GENRES: [str; 192] = [
+    "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal", "New Age",
+    "Oldies", "Other", "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial", "Alternative", "Ska",
+    "Death Metal", "Pranks", "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk", "Fusion",
+    "Trance", "Classical", "Instrumental", "Acid", "House", "Game", "Sound Clip", "Gospel", "Noise", "Alt. Rock",
+    "Bass", "Soul", "Punk", "Space", "Meditative", "Instrumental Pop", "Instrumental Rock", "Ethnic", "Gothic",
+    "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream", "Southern Rock", "Comedy",
+    "Cult", "Gangsta Rap", "Top 40", "Christian Rap", "Pop/Funk", "Jungle", "Native American", "Cabaret",
+    "New Wave", "Psychedelic", "Rave", "Showtunes", "Trailer", "Lo-Fi", "Tribal", "Acid Punk", "Acid Jazz", "Polka",
+    "Retro", "Musical", "Rock & Roll", "Hard Rock", "Folk", "Folk/Rock", "National Folk", "Swing", "Fast-Fusion",
+    "Bebob", "Latin", "Revival", "Celtic", "Bluegrass", "Avantgarde", "Gothic Rock", "Progressive Rock",
+    "Psychedelic Rock", "Symphonic Rock", "Slow Rock", "Big Band", "Chorus", "Easy Listening", "Acoustic", "Humour",
+    "Speech", "Chanson", "Opera", "Chamber Music", "Sonata", "Symphony", "Booty Bass", "Primus", "Porn Groove",
+    "Satire", "Slow Jam", "Club", "Tango", "Samba", "Folklore", "Ballad", "Power Ballad", "Rhythmic Soul",
+    "Freestyle", "Duet", "Punk Rock", "Drum Solo", "A Cappella", "Euro-House", "Dance Hall", "Goa", "Drum & Bass",
+    "Club-House", "Hardcore", "Terror", "Indie", "BritPop", "Negerpunk", "Polsk Punk", "Beat",
+    "Christian Gangsta Rap", "Heavy Metal", "Black Metal", "Crossover", "Contemporary Christian", "Christian Rock",
+    "Merengue", "Salsa", "Thrash Metal", "Anime", "JPop", "Synthpop", "Abstract", "Art Rock", "Baroque", "Bhangra",
+    "Big Beat", "Breakbeat", "Chillout", "Downtempo", "Dub", "EBM", "Eclectic", "Electro", "Electroclash", "Emo",
+    "Experimental", "Garage", "Global", "IDM", "Illbient", "Industro-Goth", "Jam Band", "Krautrock", "Leftfield",
+    "Lounge", "Math Rock", "New Romantic", "Nu-Breakz", "Post-Punk", "Post-Rock", "Psytrance", "Shoegaze",
+    "Space Rock", "Trop Rock", "World Music", "Neoclassical", "Audiobook", "Audio Theatre", "Neue Deutsche Welle",
+    "Podcast", "Indie Rock", "G-Funk", "Dubstep", "Garage Rock", "Psybient",
+]
+
+priv const SIZE: u64 = 128
+
+fn genre_name(code: u64) -> Option<str> { if code < GENRES.len() { .Some(GENRES[code].clone()) } else { .None } }
+
+priv fn has_id3v1(data: [u8]) -> bool { data.len() >= SIZE && starts_with(data[data.len() - SIZE..data.len()], "TAG") }
+
+/// Read the tags at the end of a file whose start was read up to `from`.
+fn read_trailing_tags(mut m: Metadata, data: [u8], from: u64) fails { Stop } {
+    let end = data.len()
+    let present = has_id3v1(data)
+    if present {
+        end -= SIZE
+        // Lyrics3 ends with its size in six digits and this mark.
+        if end >= 15 && data[end - 9..end] == b"LYRICS200" {
+            let size = std.num.max(leading_int(latin1(data[end - 15..end - 9])) ?? 0, 0)
+            end -= std.num.min(end, size.to_u64() + 15)
+        }
+    }
+    if ape_footer(data[0..end]) is .Some(footer) {
+        let start = if footer.size <= end { end - footer.size } else { return }
+        read_ape_items(mut m, data, start, footer)?
+    }
+    if !present || from > data.len() - SIZE { return }
+    let tag = data[data.len() - SIZE..data.len()]
+    // ID3v1.1 took the last two bytes of the comment for a NUL and the track number. Some programs forget the NUL.
+    let numbered = tag[126] != 0 && (tag[125] == 0 || tag[126] < 32)
+    add_field(mut m, "title", tag[3..33])
+    add_field(mut m, "artist", tag[33..63])
+    add_field(mut m, "album", tag[63..93])
+    add_field(mut m, "comment", tag[97..if numbered { 125u64 } else { 127u64 }])
+    if numbered { m.add(.Id3v1, "track", .Int(tag[126].to_i64())) }
+    add_field(mut m, "year", tag[93..97])
+    if genre_name(tag[127].to_u64()) is .Some(genre) { m.add(.Id3v1, "genre", .Text(genre.clone())) }
+}
+
+priv fn add_field(mut m: Metadata, id: str, data: [u8]) {
+    let text = trim(latin1(until_nul(data)))
+    if text.len() > 0 { m.add(.Id3v1, id, .Text(text)) }
+}

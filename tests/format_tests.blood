@@ -1,0 +1,176 @@
+/// Details, some from music-metadata's own unit tests, and where bloodtag deliberately differs from it.
+namespace bloodtag
+
+/// A tag with one frame after another, each of them a name and a body.
+priv fn id3(version: u8, flags: u8, frames: [(str, Vec<u8>)]) -> Vec<u8> {
+    let body: Vec<u8> = []
+    for (name, data) in frames {
+        body.push_str(name)
+        body.push_u32_be(data.len().to_u32())
+        body.push_u16_be(0)
+        body.push_bytes(data)
+    }
+    let tag: Vec<u8> = []
+    tag.push_str("ID3")
+    tag.push_bytes([version, 0, flags, 0, 0, (body.len() >> 7).to_u8(), (body.len() & 127).to_u8()])
+    tag.push_bytes(body)
+    tag
+}
+
+priv fn atom(name: str, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_be((body.len() + 8).to_u32())
+    out.push_str(name)
+    out.push_bytes(body)
+    out
+}
+
+priv fn text(m: Metadata, name: str) -> str { (m.common.text(name) ?? "").clone() }
+
+test "genres" {
+    assert read_genres("Electronic") == ["Electronic"]
+    assert read_genres("17") == ["Rock"]
+    assert read_genres("(17)") == ["Rock"]
+    assert read_genres("(4)Eurodisco") == ["Disco", "Eurodisco"]
+    assert read_genres("(51)(39)") == ["Techno-Industrial", "Noise"]
+    assert read_genres("(RX)(CR)") == ["Remix", "Cover"]
+    assert read_genres("((I think)") == ["(I think)"]
+    assert read_genres("(999)").is_empty()
+    assert read_genres("").is_empty()
+}
+
+test "artists" {
+    assert join_artists(["David Bowie"]) == "David Bowie"
+    assert join_artists(["David Bowie", "Stevie Ray Vaughan"]) == "David Bowie & Stevie Ray Vaughan"
+    assert join_artists(["David Bowie", "Queen", "Mick Ronson"]) == "David Bowie, Queen & Mick Ronson"
+}
+
+test "NULs" {
+    assert find_nul([255, 255, 255, 0], 0, .Latin1) == 3
+    assert find_nul([255, 255, 255], 0, .Latin1) == 3
+    assert find_nul([0x68, 0, 0x65, 0, 0, 0], 0, .Utf16) == 4
+    assert find_nul([0, 0x68, 0, 0x65, 0, 0], 0, .Utf16) == 4
+    assert latin1(trim_nuls(b"\0\0harkaaa\0")) == "harkaaa"
+}
+
+test "numbers at the start of text" {
+    assert leading_int(" 12/20") == .Some(12)
+    assert leading_int("-3x") == .Some(-3)
+    assert leading_int("x3") is .None
+    assert leading_int("99999999999999999999999") is .Some(_)
+    assert leading_float("-7.54 dB") == .Some(-7.54)
+    assert leading_float("+.5e1.2") == .Some(5.0)
+    assert leading_float("1.") == .Some(1.0)
+    assert leading_float("dB") is .None
+}
+
+test "text encodings" {
+    assert decode([0xff, 0xfe, 0x42, 0, 0x3d, 0xd8, 0, 0xde], .Utf16) == "B😀"
+    assert decode([0xfe, 0xff, 0, 0x42], .Utf16) == "B"
+    assert decode([0xff, 0xfe, 0xff, 0xfe, 0x42, 0], .Utf16) == "B"
+    assert decode([0x00, 0xd8, 0x42, 0], .Utf16) == "\u{fffd}B"
+    assert decode([0xe9], .Latin1) == "é"
+    assert trim("\u{a0} a b\t\u{feff}") == "a b"
+}
+
+test "ID3v2 text in big endian UTF-16 without a mark" {
+    let data = id3(3, 0, [("TIT2", [2, 0x30, 0x42, 0x30, 0x44])])
+    assert text(parse(data, "", Options {})?, "title") == "あい"
+}
+
+test "ID3v2.3 tags with NULs stuffed after each 0xff" {
+    // The size of the frame does not count the NUL that was put in later.
+    let data = id3(3, 0x80, [("TIT2", [1, 0xff, 0xfe, 0x41, 0])])
+    let stuffed: Vec<u8> = []
+    stuffed.push_bytes(data[0..22])
+    stuffed.push_byte(0)
+    stuffed.push_bytes(data[22..data.len()])
+    stuffed[9] += 1
+    assert text(parse(stuffed, "", Options {})?, "title") == "A"
+}
+
+test "ID3v1 has a track number only if there is room for one" {
+    let tag = std.bytes.Bytes.zeroed(128)
+    tag.copy_from_str(0, "TAGTitle", 0, 8)
+    tag.copy_from_str(97, "A comment of thirty characters", 0, 30)
+    let whole = parse(tag, "x.mp3", Options {})?
+    assert whole.common.track.no is .None
+    if (whole.common.find("comment")) is .Some(comment) {
+        assert comment.values.len() == 1
+        if comment.values[0] is .Text(found) { assert found == "A comment of thirty characters" }
+    }
+    tag.set(125, 0)
+    tag.set(126, 7)
+    let numbered = parse(tag, "x.mp3", Options {})?
+    assert numbered.common.track.no == .Some(7)
+    assert text(numbered, "title") == "Title"
+}
+
+test "MP4 files with 64-bit sizes and times" {
+    let times: Vec<u8> = []
+    times.push_u32_be(1 << 24)
+    times.push_u64_be(2082844800)
+    times.push_u64_be(2082844801)
+    times.push_u32_be(1000)
+    times.push_u64_be(2500)
+    let sound = std.bytes.Bytes.zeroed(28)
+    sound.copy_from_str(0, "mp4a", 0, 4)
+    // Two channels of 16 bits at 44,100 Hz.
+    sound.set(17, 0)
+    sound.set(21, 2)
+    sound.set(23, 16)
+    let description: Vec<u8> = []
+    description.push_u32_be(0)
+    description.push_u32_be(1)
+    description.push_u32_be(36)
+    description.push_bytes(sound.view_of())
+    description.push_u16_be(44100)
+    description.push_u16_be(0)
+    let head = std.bytes.Bytes.zeroed(84)
+    let track = atom("tkhd", head.view_of())
+    let media = atom("mdhd", times)
+    media.push_bytes(atom("minf", atom("stbl", atom("stsd", description))))
+    track.push_bytes(atom("mdia", media))
+    let movie = atom("mvhd", times)
+    movie.push_bytes(atom("trak", track))
+    let data = atom("ftyp", b"M4A \0\0\0\0M4A mp42")
+    data.push_u32_be(1)
+    data.push_str("mdat")
+    data.push_u64_be(16 + 5000)
+    data.push_bytes(std.bytes.Bytes.zeroed(5000).view_of())
+    data.push_bytes(atom("moov", movie))
+    let m = parse(data, "", Options {})?
+    assert m.format.container == .Some("M4A/mp42")
+    assert m.format.codec == .Some("MPEG-4/AAC")
+    assert m.format.creation_time == .Some(0)
+    assert m.format.modification_time == .Some(1)
+    assert m.format.duration == .Some(2.5)
+    assert m.format.bitrate == .Some(16000.0)
+    assert m.format.sample_rate == .Some(44100.0)
+}
+
+test "text in WAV files can be UTF-8 or Latin-1" {
+    for body in [b"\xc3\xa9t\xc3\xa9".to_vec(), b"\xe9t\xe9\0".to_vec()] {
+        let list: Vec<u8> = []
+        list.push_str("INFOINAM")
+        list.push_u32_le(body.len().to_u32())
+        list.push_bytes(body)
+        if list.len() % 2 == 1 { list.push_byte(0) }
+        let data: Vec<u8> = []
+        data.push_str("RIFF\0\0\0\0WAVELIST")
+        data.push_u32_le(list.len().to_u32())
+        data.push_bytes(list)
+        assert text(parse(data, "", Options {})?, "title") == "été"
+    }
+}
+
+test "what is not audio is refused" {
+    let jpeg: Vec<u8> = [0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46]
+    let webm: Vec<u8> = [0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]
+    for data in [jpeg, webm, b"Just some text, but long enough to look at.".to_vec(), []] {
+        for name in ["", "song.mp3", "cover.jpg"] {
+            let refused = try { let _ = parse(data, name, Options {})?; false } catch { _ => true }
+            assert refused
+        }
+    }
+}

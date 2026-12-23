@@ -1,0 +1,89 @@
+/// FLAC, and the comments it shares with Ogg.
+namespace bloodtag
+
+/// Read a file whose ID3v2 tag, if it has one, has been read.
+fn read_flac(mut m: Metadata, start: Reader) fails { Stop } {
+    let r = start
+    if !r.sees("fLaC") { fail Stop.Invalid { reason: "not a FLAC file" } }
+    r.skip(4)
+    loop {
+        let kind = r.u8()?
+        let size = r.u24_be()?.to_u64()
+        let block = r.take(size)?
+        match kind & 0x7f {
+            0 => read_stream_info(mut m, block)?,
+            4 => read_comments(mut m, mut Reader.new(block)),
+            6 => { if !m.options.skip_covers { if read_picture(block) is .Some(p) { m.add(.Vorbis, PICTURE, .Picture(p)) } } },
+            // Padding, application data, seek tables and cue sheets.
+            1 | 2 | 3 | 5 => {},
+            other => { m.warn("FLAC: unknown block type $other") },
+        }
+        if (kind & 0x80) != 0 { break }
+    }
+    if m.format.duration is .Some(seconds) { m.format.bitrate = .Some(8.0 * r.left().to_f64() / seconds) }
+    read_trailing_tags(mut m, r.data, r.at)?
+}
+
+priv fn read_stream_info(mut m: Metadata, block: [u8]) fails { Stop } {
+    if block.len() != 34 { fail Stop.Invalid { reason: "FLAC stream info has the wrong size" } }
+    // 20 bits of sample rate, 3 of channels, 5 of sample size, and 36 of samples.
+    let bits = std.bytes.load_u64_be(block, 10)
+    let rate = (bits >> 44).to_f64()
+    let samples = bits & 0xfffffffff
+    m.format.container = .Some("FLAC")
+    m.format.codec = .Some("FLAC")
+    m.format.lossless = .Some(true)
+    m.format.channels = .Some(((bits >> 41) & 7) + 1)
+    m.format.bits_per_sample = .Some(((bits >> 36) & 31) + 1)
+    m.format.sample_rate = .Some(rate)
+    if samples > 0 && rate > 0.0 { m.format.duration = .Some(samples.to_f64() / rate) }
+}
+
+priv const PICTURE: str = "METADATA_BLOCK_PICTURE"
+
+/// Read a vendor string and then a list of comments.
+fn read_comments(mut m: Metadata, mut r: Reader) {
+    try {
+        let vendor = r.u32_le()?
+        let _ = r.take(vendor.to_u64())?
+        for _ in 0..r.u32_le()? {
+            let size = r.u32_le()?
+            let comment = std.text.from_utf8_lossy(r.take(size.to_u64())?)
+            let at = std.text.find(comment, "=") ?? comment.len()
+            if at == comment.len() { continue }
+            let name = std.text.upper(comment[0..at])
+            let value: view str = comment[at + 1..comment.len()]
+            if name != PICTURE {
+                m.add(.Vorbis, name, .Text(value.to_owned()))
+            } else if !m.options.skip_covers {
+                let data = std.enc.base64_decode_vec_with(value, .Standard, .Lenient) catch { std.Malformed { .. } => [] }
+                if read_picture(data) is .Some(p) {
+                    m.add(.Vorbis, name, .Picture(p))
+                } else {
+                    m.warn("a picture is damaged")
+                }
+            }
+        }
+    } catch {
+        Stop.End | Stop.Invalid { .. } => { m.warn("the list of comments is cut off") },
+    }
+}
+
+/// A picture as FLAC stores them.
+priv fn read_picture(data: [u8]) -> Option<Picture> {
+    try {
+        let r = Reader.new(data)
+        let role = picture_role(r.u32_be()?.to_u64())
+        let format_size = r.u32_be()?.to_u64()
+        let format = std.text.from_utf8_lossy(r.take(format_size)?)
+        let description_size = r.u32_be()?.to_u64()
+        let description = std.text.from_utf8_lossy(r.take(description_size)?)
+        let size = PictureSize { width: r.u32_be()?, height: r.u32_be()?, depth: r.u32_be()?, colors: r.u32_be()? }
+        // Sizes that do not fit in 24 bits are written wrong by some programs.
+        let length = std.num.min(r.u32_be()?.to_u64(), r.left())
+        let contents = r.take(length)?.to_vec()
+        .Some(Picture { format, role, description: .Some(description), size: .Some(size), data: contents })
+    } catch {
+        Stop.End | Stop.Invalid { .. } => .None,
+    }
+}
