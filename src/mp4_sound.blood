@@ -1,0 +1,157 @@
+/// The audio properties in the sample descriptions of MP4 files.
+///
+/// The description itself has room for sample rates below 65,536 Hz only, and often says stereo whatever the audio is. What
+/// the decoder gets to know is right, so that comes first.
+namespace bloodtag
+
+/// Read a sample description, which starts with its format. Those of video look the same, but have no sample rate there.
+fn read_sound(entry: [u8]) -> Option<TrackAudio> {
+    if entry.len() < 32 { return .None }
+    let version = std.bytes.load_u16_be(entry, 12)
+    if version > 2 { return .None }
+    let audio = TrackAudio {
+        sample_rate: .Some(std.bytes.load_u16_be(entry, 28).to_f64() + std.bytes.load_u16_be(entry, 30).to_f64() / 10000.0)
+        bits: .Some(std.bytes.load_i16_be(entry, 22).to_i64())
+        channels: .Some(std.bytes.load_i16_be(entry, 20).to_i64())
+    }
+    let from: u64 = if version == 1 { 48 } else { 32 }
+    if version == 2 {
+        // QuickTime's answer to high sample rates and many channels.
+        if entry.len() < 68 { return .None }
+        let rate = std.f64.from_bits(std.bytes.load_u64_be(entry, 36))
+        if !rate.is_finite() || rate < 0.0 { return .None }
+        audio.sample_rate = .Some(rate)
+        audio.channels = .Some(std.num.min(std.bytes.load_u32_be(entry, 44), 65535).to_i64())
+        audio.bits = .Some(std.num.min(std.bytes.load_u32_be(entry, 52), 65535).to_i64())
+        // Without the size in front of the description, which its own count includes.
+        from = std.num.max(std.bytes.load_u32_be(entry, 32).to_u64(), 72) - 4
+    }
+    let format = latin1(entry[0..4])
+    if (format == "mp4a" || format == "alac" || format == "fLaC") && from < entry.len() {
+        read_configuration(mut audio, entry[from..entry.len()], 0) catch { Stop.End | Stop.Invalid { .. } => {} }
+    }
+    .Some(audio)
+}
+
+/// Look through the atoms after a description for what the decoder needs.
+priv fn read_configuration(mut audio: TrackAudio, atoms: [u8], depth: u64) fails { Stop } {
+    let r = Reader.new(atoms)
+    while r.left() >= 8 {
+        let size = r.u32_be()?.to_u64()
+        let name = latin1(r.take(4)?)
+        if size < 8 { return }
+        let body = Reader.new(r.take_most(size - 8))
+        match name {
+            // QuickTime puts the others in this one.
+            "wave" => { if depth == 0 { read_configuration(mut audio, body.data, 1)? } },
+            "esds" => read_descriptors(mut audio, mut body)?,
+            "alac" => {
+                body.skip(4)
+                let cookie = body.take(24)?
+                audio.bits = .Some(cookie[5].to_i64())
+                audio.channels = .Some(cookie[9].to_i64())
+                audio.sample_rate = .Some(std.bytes.load_u32_be(cookie, 20).to_f64())
+            },
+            "dfLa" => {
+                // The stream info of FLAC, after a version and the header of the block.
+                body.skip(8)
+                let bits = std.bytes.load_u64_be(body.take(34)?, 10)
+                audio.sample_rate = .Some((bits >> 44).to_f64())
+                audio.channels = .Some((((bits >> 41) & 7) + 1).to_i64())
+                audio.bits = .Some((((bits >> 36) & 31) + 1).to_i64())
+            },
+            _ => {},
+        }
+    }
+}
+
+/// Descriptors are nested: that of the stream has that of the decoder in it, and that has its configuration.
+priv fn read_descriptors(mut audio: TrackAudio, mut r: Reader) fails { Stop } {
+    r.skip(4)
+    while r.left() > 0 {
+        let tag = r.u8()?
+        // The size, in groups of seven bits.
+        let size = 0u64
+        for _ in 0..4 {
+            let byte = r.u8()?
+            size = (size << 7) | (byte & 127).to_u64()
+            if byte < 128 { break }
+        }
+        match tag {
+            3 => {
+                r.skip(2)
+                let flags = r.u8()?
+                if (flags & 0x80) != 0 { r.skip(2) }
+                if (flags & 0x40) != 0 {
+                    let length = r.u8()?.to_u64()
+                    r.skip(length)
+                }
+                if (flags & 0x20) != 0 { r.skip(2) }
+            },
+            4 => {
+                // MPEG-4 audio and the kinds of AAC in MPEG-2. Others, such as MP3, have no such configuration.
+                let kind = r.u8()?
+                if kind != 0x40 && (kind < 0x66 || kind > 0x68) { return }
+                r.skip(12)
+            },
+            5 => {
+                read_aac_configuration(mut audio, r.take(size)?)
+                return
+            },
+            _ => r.skip(size),
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Bits { data: [u8], at: u64 = 0 }
+
+/// The next `count` bits; zeros after the end.
+priv fn Bits.take(mut b: Bits, count: u64) -> u64 {
+    let value = 0u64
+    for _ in 0..count {
+        let byte = if b.at / 8 < b.data.len() { b.data[b.at / 8] } else { 0 }
+        value = (value << 1) | ((byte.to_u64() >> (7 - b.at % 8)) & 1)
+        b.at += 1
+    }
+    value
+}
+
+/// A sample rate, by its number in a list or in full. Zero if it is neither.
+priv fn Bits.rate(mut b: Bits) -> u64 {
+    let index = b.take(4)
+    if index == 15 { return b.take(24) }
+    if index < AAC_RATES.len() { AAC_RATES[index] } else { 0 }
+}
+
+/// Read an AudioSpecificConfig, ISO 14496-3.
+fn read_aac_configuration(mut audio: TrackAudio, data: [u8]) {
+    let b = Bits { data }
+    let kind = b.take(5)
+    if kind == 31 { kind = 32 + b.take(6) }
+    let rate = b.rate()
+    let layout = b.take(4)
+    let parametric = kind == 29
+    if kind == 5 || kind == 29 {
+        // HE-AAC: the second half of the spectrum is made up from the first, at twice the rate.
+        rate = b.rate()
+    } else if kind < 5 && layout > 0 {
+        // The same can be said at the end, where old decoders do not look.
+        let _ = b.take(1)
+        if b.take(1) == 1 { let _ = b.take(14) }
+        let _ = b.take(1)
+        if b.take(11) == 0x2b7 && b.take(5) == 5 && b.take(1) == 1 {
+            rate = b.rate()
+            parametric = b.take(11) == 0x548 && b.take(1) == 1
+        }
+    }
+    let channels: u64 = match layout {
+        7 | 12 | 14 => 8,
+        11 => 7,
+        n => if n < 7 { n } else { 0 },
+    }
+    // HE-AAC v2 is stereo made up from mono.
+    if channels == 1 && parametric { channels = 2 }
+    if rate > 0 { audio.sample_rate = .Some(rate.to_f64()) }
+    if channels > 0 { audio.channels = .Some(channels.to_i64()) }
+}

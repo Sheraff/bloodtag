@@ -126,7 +126,12 @@ fn read_ogg(mut m: Metadata, data: [u8]) fails { Stop } {
         if last_granule(data, page.serial, head.end) is .Some(samples) {
             m.format.samples = .Some(samples.to_f64())
             let rate = m.format.sample_rate ?? 0.0
-            if rate > 0.0 { m.format.duration = .Some(samples.to_f64() / rate) }
+            if rate > 0.0 && samples > 0 {
+                let seconds = samples.to_f64() / rate
+                m.format.duration = .Some(seconds)
+                // Speex does not always state it.
+                if m.format.bitrate is .None { m.format.bitrate = .Some((data.len() - head.end).to_f64() * 8.0 / seconds) }
+            }
         }
         return
     }

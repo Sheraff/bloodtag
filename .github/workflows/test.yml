@@ -1,0 +1,57 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends clang lld ffmpeg
+
+      # The version in package.blood. The checksums are of the installer and of the archive in the release.
+      - name: Install Blood
+        env:
+          VERSION: 0.0.20
+          INSTALLER: https://raw.githubusercontent.com/anomalyco/blood/70b83c4dea2790d1b38b5f2d94c4314a74277636/tools/install/install.sh
+        run: |
+          cd "$RUNNER_TEMP"
+          archive="blood-$VERSION-linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 -o install.sh "$INSTALLER"
+          curl -fsSL --retry 3 -O "https://github.com/anomalyco/blood/releases/download/v$VERSION/$archive"
+          echo "84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7  $archive" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  install.sh" | sha256sum --check
+          sh install.sh --version "$VERSION" --archive "$archive" --checksums SHA256SUMS.txt
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - run: blood check
+      - run: blood test
+
+      - name: More damaged files
+        run: blood test -k "damaged files" --seeds 200
+
+      - run: blood build -o bloodtag
+
+      - name: Test the comparison with ffmpeg
+        run: node --test tests/compare/ffmpeg.test.mjs
+
+      - name: Compare with ffmpeg
+        run: node tests/compare/ffmpeg.mjs ./bloodtag tests/data

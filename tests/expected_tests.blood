@@ -1,8 +1,8 @@
 /// Files read by bloodtag and by music-metadata 8.1.4, whose results are in `tests/data/expected.jsonl`.
 namespace bloodtag
 
-/// Where music-metadata is wrong, by what ffmpeg makes of the files. `tests/truth_tests.blood` has what is right instead.
-priv const WRONG: [str; 10] = [
+/// Where music-metadata is wrong or silent, by what ffmpeg makes of the files. `tests/truth_tests.blood` has what is right instead.
+priv const WRONG: [str; 13] = [
     // The whole file taken for constant bitrate because its first frames are the same.
     "vbr_no_xing.mp3.format.bitrate", "vbr_no_xing.mp3.format.codecProfile", "vbr_no_xing.mp3.format.duration",
     "vbr_no_xing.mp3.format.numberOfSamples",
@@ -11,6 +11,8 @@ priv const WRONG: [str; 10] = [
     "upstream_issue-828.mp3.format.bitrate", "upstream_tcon.mp3.format.bitrate",
     // Two frames are taken for none.
     "upstream_pr-544-id3v24.mp3.format.", "upstream_pr-544-id3v24.mp3.format ",
+    // Left out.
+    "upstream_asf.wma.format.sampleRate", "upstream_asf.wma.format.numberOfChannels", "upstream_female_scrub.spx.format.bitrate",
 ]
 
 const EVERYTHING: Options = Options { duration: true, chapters: true, native: true }

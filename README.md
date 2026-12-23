@@ -38,7 +38,7 @@ ReplayGain, MusicBrainz and AcoustID identifiers.
 | `--native` | | Include `native`, the tags under the names they have in the file |
 
 If a file has less audio than it says, one of `quality.warnings` starts with `incomplete`, as in `incomplete: 14% of the audio
-is there`. That works for FLAC, MP4, WAV, and MP3 with a Xing header, and does not need `--duration`.
+is there`. That works for FLAC, MP4, WAV, WMA, and MP3 with a Xing header, and does not need `--duration`.
 
 A file that cannot be read gets the line `{"error": "…"}` and a message on stderr, and the exit code is then 1.
 
@@ -70,14 +70,15 @@ Of the 186 files in music-metadata's test suite, 124 give the same result in eve
   bitrate if its first three frames are alike, as they are in silence, and can be off by a factor of four. The bitrate does
   not count tags and artwork, and is an average if it varies. The duration is right even if the Xing header is of another
   sample rate than the audio.
-- **Years** are found anywhere in a date, so `07-02-2020` is not the year 7, and 0 is taken for unknown.
+- **Years** are found anywhere in a date, so `07-02-2020` is not the year 7 and `23022020` not 2302, and 0 is taken for unknown.
 - **Tags that contradict each other**: a track number, year or artist of a better tag is not mixed with that of a worse one,
   such as an old ID3v1 tag at the end of the file.
 - **ID3v2**: tags with unsynchronization (ID3v2.2 and 2.3), UTF-16 without a byte order mark, and the names of
   encapsulated objects (`GEOB`) are read correctly. URLs do not end in NULs.
 - **ID3v1**: the end of a long comment is not taken for a track number.
 - **WAV and AIFF**: text that is not ASCII is read as UTF-8 or Latin-1 instead of being garbled.
-- **MP4**: 64-bit sizes and times work, and fragmented files have a duration. All chapters are found, at the times the file
+- **MP4**: the sample rate and the number of channels are those of the codec, also above 65 kHz and for HE-AAC. QuickTime
+  files with such sample rates have properties. 64-bit sizes and times work, and fragmented files have a duration. All chapters are found, at the times the file
   gives, and those written by Nero as well.
 - **WAV**: the bitrate of compressed audio is calculated instead of assumed, `lossless` goes by the codec, and 24-bit PCM is
   called that.
@@ -85,7 +86,7 @@ Of the 186 files in music-metadata's test suite, 124 give the same result in eve
   bitrate of Opus does not count artwork. Speex files have tags.
 - **Matroska and WebM**: files that do not say how long they are, such as recordings made by browsers, have a title, and with
   `--duration` a duration. `--skip-covers` works. Damaged files give what can still be read.
-- **WMA**: the title is found in files from ffmpeg, artwork that has a description is not damaged, ratings go from 0 to 1,
+- **WMA**: there are a sample rate and a number of channels, the title is found in files from ffmpeg, artwork that has a description is not damaged, ratings go from 0 to 1,
   and `compilation` is right.
 - **WavPack** files with more than two channels or an unusual sample rate are described correctly.
 - **Musepack**: values are not listed twice.
@@ -134,6 +135,9 @@ cd tests/compare && npm install
 node compare.mjs ../../bloodtag /tmp/music-metadata/test/samples
 node ffmpeg.mjs ../../bloodtag /tmp/music-metadata/test/samples
 ```
+
+The second tells what passed from what failed, what ffmpeg cannot decide (files that were cut off, mostly), and what has no
+audio. GitHub runs it on the files in `tests/data`, with everything else, for each push.
 
 ## Library
 

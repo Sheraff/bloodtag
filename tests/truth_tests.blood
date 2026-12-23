@@ -58,10 +58,18 @@ test "files that have less audio than they say" {
 }
 
 test "years in dates of all kinds" {
-    for date in ["2020", "2020-02-07", "07-02-2020", "7 Feb 2020", "2020-2-7", "20200207", "07022020", " 2020/02"] {
+    for date in ["2020", "2020-02-07", "07-02-2020", "7 Feb 2020", "2020-2-7", "20200207", "07022020", " 2020/02",
+        "23-02-2020", "23022020", "02232020", "20200000", "20200207T1230", "20200207123000", "2302-2020", "022020", "202002"] {
         assert read_year(date) == .Some(2020)
     }
-    for unknown in ["", "0", "0000", "0000-00-00", "4", "99", "unknown"] { assert read_year(unknown) is .None }
+    // Each of these starts with what could be a year.
+    assert read_year("21072010") == .Some(2010)
+    assert read_year("10062018") == .Some(2018)
+    assert read_year("20122010") == .Some(2010)
+    assert read_year("20101220") == .Some(2010)
+    assert read_year("composed 1723, recorded 1985") == .Some(1985)
+    assert read_year("1723") == .Some(1723)
+    for unknown in ["", "0", "0000", "00000000", "99999999", "12345", "3020", "0000-00-00", "4", "99", "unknown"] { assert read_year(unknown) is .None }
     // No year is better than year 0, and does not stand in the way of a worse tag that knows it.
     assert year(parse(with_tags([("TYER", "0")], [], 8), "x.mp3", Options {})?) == 1999
 }
@@ -82,6 +90,50 @@ test "junk does not disturb the count of MP3 frames" {
         let got = parse(data, "x.mp3", EVERYTHING)?.format.duration
         // The one frame between junk has no neighbours to vouch for it.
         assert is_near(got, want ?? 0.0, 0.027)
+    }
+}
+
+test "MP4 files with sample rates that their description has no room for" {
+    provide { std.sys.Host } {
+        for (name, bits) in [("truth_aac96.m4a", 16u64), ("truth_alac96.m4a", 24), ("truth_alac96.mov", 16)] {
+            let m = read(name)?
+            assert m.format.sample_rate == .Some(96000.0)
+            assert m.format.channels == .Some(1)
+            assert m.format.bits_per_sample == .Some(bits)
+            assert is_near(m.format.duration, 0.3, 0.11)
+        }
+    }
+}
+
+test "what the decoder of AAC gets to know" {
+    let configure = [
+        // AAC LC, 44,100 Hz, mono and stereo.
+        ([0x12u8, 0x08, 0, 0, 0, 0, 0], 44100.0f64, 1i64), ([0x12, 0x10, 0, 0, 0, 0, 0], 44100.0, 2),
+        // A rate that is not in the list, 50,000 Hz: 00010 1111, 24 bits, 0010.
+        ([0x17, 0x80, 0x61, 0xa8, 0x10, 0, 0], 50000.0, 2),
+        // HE-AAC, from 22,050 to 44,100 Hz, and version 2, which makes stereo of mono.
+        ([0x2b, 0x92, 0x08, 0, 0, 0, 0], 44100.0, 2), ([0xeb, 0x8a, 0x08, 0, 0, 0, 0], 44100.0, 2),
+        // The same, but said at the end.
+        ([0x13, 0x90, 0x56, 0xe5, 0xa0, 0, 0], 44100.0, 2),
+        // 7.1, and a layout that is described elsewhere: what is known stays.
+        ([0x11, 0xb8, 0, 0, 0, 0, 0], 48000.0, 8), ([0x11, 0x80, 0, 0, 0, 0, 0], 48000.0, 5),
+    ]
+    for (data, rate, channels) in configure {
+        let audio = TrackAudio { channels: .Some(5) }
+        read_aac_configuration(mut audio, data)
+        assert audio.sample_rate == .Some(rate)
+        assert audio.channels == .Some(channels)
+    }
+}
+
+test "WMA files have a sample rate and channels" {
+    provide { std.sys.Host } {
+        let m = read("ffmpeg.wma")?
+        assert m.format.sample_rate == .Some(22050.0)
+        assert m.format.channels == .Some(1)
+        assert complaint(m) == ""
+        // Cut off by the makers of music-metadata.
+        assert complaint(read("upstream_asf.wma")?).starts_with("incomplete: ")
     }
 }
 

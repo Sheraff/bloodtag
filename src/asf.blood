@@ -20,11 +20,11 @@ fn read_asf(mut m: Metadata, data: [u8]) fails { Stop } {
     // The number of objects.
     r.skip(6)
     m.format.container = .Some("ASF")
-    read_objects(mut m, r.at, r.data[r.at..r.at + std.num.min(if size > 30 { size - 30 } else { 0 }, r.left())], 0)
+    read_objects(mut m, r.at, r.data[r.at..r.at + std.num.min(if size > 30 { size - 30 } else { 0 }, r.left())], data.len(), 0)
 }
 
 /// Read the objects in `data`, which is at `place` in the file.
-priv fn read_objects(mut m: Metadata, place: u64, data: [u8], depth: u64) {
+priv fn read_objects(mut m: Metadata, place: u64, data: [u8], file_size: u64, depth: u64) {
     let r = Reader.new(data)
     while r.left() >= 24 {
         let id = std.bytes.load_u64_be(data, r.at)
@@ -34,18 +34,21 @@ priv fn read_objects(mut m: Metadata, place: u64, data: [u8], depth: u64) {
         let at = place + r.at
         let body = r.take_most(size - 24)
         if id == HEADER_EXTENSION {
-            if depth == 0 && body.len() > 22 { read_objects(mut m, at + 22, body[22..body.len()], 1) }
+            if depth == 0 && body.len() > 22 { read_objects(mut m, at + 22, body[22..body.len()], file_size, 1) }
             continue
         }
-        read_object(mut m, id, body, at) catch { Stop.End | Stop.Invalid { .. } => { m.warn("ASF: an object is damaged") } }
+        read_object(mut m, id, body, at, file_size) catch { Stop.End | Stop.Invalid { .. } => { m.warn("ASF: an object is damaged") } }
     }
 }
 
-priv fn read_object(mut m: Metadata, id: u64, body: [u8], place: u64) fails { Stop } {
+priv fn read_object(mut m: Metadata, id: u64, body: [u8], place: u64, file_size: u64) fails { Stop } {
     let r = Reader.new(body)
     match id {
         FILE_PROPERTIES => {
             let fields = r.take(80)?
+            // Broadcasts do not know how large they will be.
+            let size = std.bytes.load_u64_le(fields, 16)
+            if (std.bytes.load_u32_le(fields, 64) & 1) == 0 { m.expect(size, file_size, size / 100) }
             // In units of 100 nanoseconds, with some milliseconds to fill buffers.
             let length = (std.bytes.load_u64_le(fields, 40) / 1000).to_f64() / 10000.0
             m.format.duration = .Some(std.f64.max(length - std.bytes.load_u64_le(fields, 56).to_f64() / 1000.0, 0.0))
@@ -62,6 +65,13 @@ priv fn read_object(mut m: Metadata, id: u64, body: [u8], place: u64) fails { St
                 _ => "unknown",
             }
             m.format.container = .Some("ASF/$kind")
+            if kind == "audio" && m.format.sample_rate is .None {
+                // How errors are corrected, and other things. Then what WAV files have in their format chunk.
+                let _ = r.take(38)?
+                let format = r.take(16)?
+                m.format.channels = .Some(std.bytes.load_u16_le(format, 2).to_u64())
+                m.format.sample_rate = .Some(std.bytes.load_u32_le(format, 4).to_f64())
+            }
         },
         CODEC_LIST => {
             r.skip(16)

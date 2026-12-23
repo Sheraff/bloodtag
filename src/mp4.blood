@@ -81,6 +81,8 @@ fn read_mp4(mut m: Metadata, data: [u8]) {
         let channels = audio.channels ?? 0
         if channels <= 0 { continue }
         m.format.sample_rate = audio.sample_rate
+        // Rates that do not fit are zero, but time is usually counted in samples.
+        if (audio.sample_rate ?? 0.0) == 0.0 && track.scale >= 8000 { m.format.sample_rate = .Some(track.scale.to_f64()) }
         m.format.bits_per_sample = .Some(std.num.max(audio.bits ?? 0, 0).to_u64())
         m.format.channels = .Some(channels.to_u64())
         m.format.lossless = track.lossless
@@ -294,17 +296,6 @@ priv fn read_atom(mut m: Metadata, mut movie: Movie, name: str, body: [u8]) fail
     }
 }
 
-/// The audio properties in a sample description. Those of video look the same, but have no sample rate there.
-priv fn read_sound(entry: [u8]) -> Option<TrackAudio> {
-    if entry.len() < 32 || std.bytes.load_u16_be(entry, 12) > 1 { return .None }
-    let rate = std.bytes.load_u16_be(entry, 28).to_f64() + std.bytes.load_u16_be(entry, 30).to_f64() / 10000.0
-    .Some(TrackAudio {
-        sample_rate: .Some(rate)
-        bits: .Some(std.bytes.load_i16_be(entry, 22).to_i64())
-        channels: .Some(std.bytes.load_i16_be(entry, 20).to_i64())
-    })
-}
-
 /// Add the duration of samples in a fragment. Nothing real comes near the limits, which only keep numbers from overflowing.
 priv fn TrackAtoms.lengthen(mut t: TrackAtoms, time: u64) { t.fragments = std.num.min(t.fragments + std.num.min(time, 1u64 << 48), 1u64 << 60) }
 
@@ -377,7 +368,7 @@ priv fn read_chapters(mut m: Metadata, movie: Movie, data: [u8]) {
         for id in track.chapters {
             let .Some(j) = movie.track_index(id) else { continue }
             if movie.tracks[j].kind != "text" { continue }
-            chapters = movie.tracks[j].read_titles(data, track.scale)
+            chapters = movie.tracks[j].read_titles(data, m.format.sample_rate ?? track.scale.to_f64())
             break
         }
     }
@@ -390,10 +381,10 @@ priv fn read_chapters(mut m: Metadata, movie: Movie, data: [u8]) {
     if chapters.len() > 0 { m.format.chapters = .Some(move chapters) }
 }
 
-/// Read each sample of a text track, and when it starts in units of another `scale`.
-priv fn TrackAtoms.read_titles(t: TrackAtoms, data: [u8], scale: u32) -> Vec<Chapter> {
+/// Read each sample of a text track, and at which sample of audio with this `rate` it starts.
+priv fn TrackAtoms.read_titles(t: TrackAtoms, data: [u8], rate: f64) -> Vec<Chapter> {
     let chapters: Vec<Chapter> = []
-    let ratio = if t.scale > 0 { scale.to_f64() / t.scale.to_f64() } else { 0.0 }
+    let ratio = if t.scale > 0 { rate / t.scale.to_f64() } else { 0.0 }
     let sample = 0u64
     let start = 0.0f64
     // The current row in the tables of runs and times, and how many samples the latter is still about.
