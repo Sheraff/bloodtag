@@ -36,7 +36,12 @@ fn read_wave(mut m: Metadata, data: [u8]) fails { Stop } {
         let id = latin1(r.take(4)?)
         let size = r.u32_le()?.to_u64()
         let from = r.at
-        if size > r.left() { m.warn("WAVE: chunk $id is cut off") }
+        if id == "data" {
+            // Programs that write to a pipe do not know the size, and state the largest there is.
+            if size < 0x7ffff000 { m.expect(size, std.num.min(size, r.left()), size / 100) }
+        } else if size > r.left() {
+            m.warn("WAVE: chunk $id is cut off")
+        }
         let body = r.take_chunk(size)
         match id {
             "fmt " => {

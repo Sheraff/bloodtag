@@ -6,12 +6,13 @@ fn read_flac(mut m: Metadata, start: Reader) fails { Stop } {
     let r = start
     if !r.sees("fLaC") { fail Stop.Invalid { reason: "not a FLAC file" } }
     r.skip(4)
+    let info = StreamInfo { block_size: 0, largest_frame: 0, samples: 0 }
     loop {
         let kind = r.u8()?
         let size = r.u24_be()?.to_u64()
         let block = r.take(size)?
         match kind & 0x7f {
-            0 => read_stream_info(mut m, block)?,
+            0 => { info = read_stream_info(mut m, block)? },
             4 => read_comments(mut m, mut Reader.new(block)),
             6 => { if !m.options.skip_covers { if read_picture(block, .Some(r.at - size)) is .Some(p) { m.add(.Vorbis, PICTURE, .Picture(p)) } } },
             // Padding, application data, seek tables and cue sheets.
@@ -21,10 +22,90 @@ fn read_flac(mut m: Metadata, start: Reader) fails { Stop } {
         if (kind & 0x80) != 0 { break }
     }
     if m.format.duration is .Some(seconds) { m.format.bitrate = .Some(8.0 * r.left().to_f64() / seconds) }
-    let _ = read_trailing_tags(mut m, r.data, r.at)?
+    let start = r.at
+    let end = read_trailing_tags(mut m, r.data, start)?
+    if info.samples > 0 && end > start {
+        if last_sample(r.data[start..end], info) is .Some(last) { m.expect(info.samples, last, 0) }
+    }
 }
 
-priv fn read_stream_info(mut m: Metadata, block: [u8]) fails { Stop } {
+@derive(Copy)
+priv struct StreamInfo {
+    /// Samples in each frame but the last.
+    block_size: u64
+    /// In bytes; zero if the encoder did not know.
+    largest_frame: u64
+    samples: u64
+}
+
+/// Which sample the last frame ends with. Looks no further back than one frame can be, so it costs next to nothing.
+priv fn last_sample(audio: [u8], info: StreamInfo) -> Option<u64> {
+    let window = if info.largest_frame > 0 { info.largest_frame + 16 } else { 65536 }
+    let at = if audio.len() > window { audio.len() - window } else { 0 }
+    let last: Option<u64> = .None
+    while at < audio.len() {
+        at = std.bytes.find_byte(audio, at, audio.len(), 0xff)
+        if frame_end(audio, at, info) is .Some(end) {
+            // Audio can look like the start of a frame, but not like that of the last one.
+            if end == info.samples { return .Some(end) }
+            if end < info.samples { last = .Some(std.num.max(last ?? 0, end)) }
+        }
+        at += 1
+    }
+    last
+}
+
+/// Which sample the frame at `at` ends with, if there is one.
+priv fn frame_end(audio: [u8], at: u64, info: StreamInfo) -> Option<u64> {
+    // Silence takes only a few bytes, so the last frame can be shorter than the longest header.
+    if at + 6 > audio.len() || (audio[at + 1] & 0xfe) != 0xf8 { return .None }
+    let size_code = audio[at + 2] >> 4
+    let rate_code = audio[at + 2] & 15
+    if size_code == 0 || rate_code == 15 || (audio[at + 3] & 1) != 0 { return .None }
+    // A number of up to 36 bits, written like a character in UTF-8: the leading ones of the first byte tell how many follow.
+    let first = audio[at + 4]
+    let ones = (~first).leading_zeros().to_u64()
+    if ones == 1 || ones > 7 { return .None }
+    let number = if ones == 0 { first.to_u64() } else { first.to_u64() & (0x7fu64 >> ones) }
+    let next = at + 5
+    for _ in 1..std.num.max(ones, 1) {
+        if next >= audio.len() || (audio[next] & 0xc0) != 0x80 { return .None }
+        number = (number << 6) | (audio[next] & 0x3f).to_u64()
+        next += 1
+    }
+    // At most two bytes of size and two of rate follow, and then the checksum.
+    let extra: u64 = (match size_code { 6 => 1, 7 => 2, _ => 0 }) + (match rate_code { 12 => 1, 13 | 14 => 2, _ => 0 })
+    if next + extra >= audio.len() { return .None }
+    let size: u64 = match size_code {
+        1 => 192,
+        6 => {
+            next += 1
+            audio[next - 1].to_u64() + 1
+        },
+        7 => {
+            next += 2
+            std.bytes.load_u16_be(audio, next - 2).to_u64() + 1
+        },
+        code => if code < 6 { 576u64 << (code.to_u64() - 2) } else { 256u64 << (code.to_u64() - 8) },
+    }
+    next += match rate_code { 12 => 1, 13 | 14 => 2, _ => 0 }
+    if checksum(audio[at..next]) != audio[next] { return .None }
+    // The number is that of the frame, or of its first sample if frames differ in size.
+    let start = if (audio[at + 1] & 1) == 1 { number } else { number * info.block_size }
+    .Some(start + size)
+}
+
+/// CRC-8, as in the headers of frames.
+priv fn checksum(data: [u8]) -> u8 {
+    let sum = 0u8
+    for byte in data {
+        sum ^= byte
+        for _ in 0..8 { sum = if (sum & 0x80) != 0 { (sum << 1) ^ 7 } else { sum << 1 } }
+    }
+    sum
+}
+
+priv fn read_stream_info(mut m: Metadata, block: [u8]) -> StreamInfo fails { Stop } {
     if block.len() != 34 { fail Stop.Invalid { reason: "FLAC stream info has the wrong size" } }
     // 20 bits of sample rate, 3 of channels, 5 of sample size, and 36 of samples.
     let bits = std.bytes.load_u64_be(block, 10)
@@ -37,6 +118,11 @@ priv fn read_stream_info(mut m: Metadata, block: [u8]) fails { Stop } {
     m.format.bits_per_sample = .Some(((bits >> 36) & 31) + 1)
     m.format.sample_rate = .Some(rate)
     if samples > 0 && rate > 0.0 { m.format.duration = .Some(samples.to_f64() / rate) }
+    StreamInfo {
+        block_size: std.bytes.load_u16_be(block, 2).to_u64()
+        largest_frame: std.bytes.load_u24_be(block, 7).to_u64()
+        samples
+    }
 }
 
 priv const PICTURE: str = "METADATA_BLOCK_PICTURE"

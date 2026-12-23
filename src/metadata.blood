@@ -227,6 +227,13 @@ fn Metadata.new(options: Options) -> Metadata { Metadata { options } }
 
 fn Metadata.warn(mut m: Metadata, text: str) { m.warnings.push(text.clone()) }
 
+/// Warn if a file has less audio than it says, in whatever unit. Sizes in headers can be off by a little, so allow some `slack`.
+fn Metadata.expect(mut m: Metadata, stated: u64, found: u64, slack: u64) {
+    if stated == 0 || found >= stated || stated - found <= slack { return }
+    let percent = (found.to_f64() * 100.0 / stated.to_f64()).to_u64()
+    m.warn("incomplete: $percent% of the audio is there")
+}
+
 fn Metadata.has_kind(m: Metadata, kind: TagKind) -> bool {
     for k in m.format.tag_kinds { if k == kind { return true } }
     false

@@ -61,6 +61,7 @@ priv fn Movie.track_index(v: Movie, id: u32) -> Option<u64> { v.tracks.find_inde
 fn read_mp4(mut m: Metadata, data: [u8]) {
     let movie = Movie {}
     read_atoms(mut m, mut movie, data, 0, "", 0)
+    if movie.tracks.is_empty() { m.warn("incomplete: there is no index") }
 
     let names: Vec<str> = []
     for track in movie.tracks {
@@ -110,7 +111,14 @@ priv fn read_atoms(mut m: Metadata, mut movie: Movie, data: [u8], place: u64, pa
             return
         }
         size -= r.at - start
-        if size > r.left() && name != "mdat" { m.warn("MP4: atom $name is cut off") }
+        if name == "mdat" {
+            m.expect(size, std.num.min(size, r.left()), size / 100)
+        } else if name == "moov" && size > r.left() {
+            // Without all of it, players cannot find the audio.
+            m.warn("incomplete: the index is cut off")
+        } else if size > r.left() {
+            m.warn("MP4: atom $name is cut off")
+        }
         let at = place + r.at
         let body = r.take_most(size)
         if parent == "ilst" {

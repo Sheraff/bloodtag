@@ -162,6 +162,7 @@ fn read_mpeg(mut m: Metadata, r: Reader) fails { Stop } {
     let w = Walk { r }
     w.run(mut m) catch { Stop.End => {}, _ => ? }
     let end = read_trailing_tags(mut m, r.data, w.r.at)?
+    if w.stated_size is .Some(size) { m.expect(size, if end > w.start { end - w.start } else { 0 }, size / 100) }
     if w.last is .Some(h) {
         // Not by the header of the frame that says so. Some programs put one of another sample rate in front of the audio.
         if w.stated_frames > 0 { m.format.duration = .Some((w.stated_frames * h.samples()).to_f64() / h.sample_rate.to_f64()) }

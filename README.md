@@ -37,6 +37,9 @@ ReplayGain, MusicBrainz and AcoustID identifiers.
 | `--chapters` | `includeChapters` | Include the chapters of audiobooks |
 | `--native` | | Include `native`, the tags under the names they have in the file |
 
+If a file has less audio than it says, one of `quality.warnings` starts with `incomplete`, as in `incomplete: 14% of the audio
+is there`. That works for FLAC, MP4, WAV, and MP3 with a Xing header, and does not need `--duration`.
+
 A file that cannot be read gets the line `{"error": "…"}` and a message on stderr, and the exit code is then 1.
 
 ## From Node.js

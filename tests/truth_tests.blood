@@ -25,6 +25,38 @@ test "an MP3 file whose last frame is cut off" {
     }
 }
 
+/// The warning about missing audio, if there is one.
+priv fn complaint(m: Metadata) -> str {
+    for text in m.warnings { if text.starts_with("incomplete") { return text.clone() } }
+    ""
+}
+
+test "files that have less audio than they say" {
+    provide { std.sys.Host } {
+        for name in ["picture.flac", "vbr.mp3", "cbr_id3v23.mp3", "pcm.wav", "aac.m4a", "alac.m4a", "truth_adpcm.wav", "truth_silent_end.flac"] {
+            let data = load(name)?
+            assert complaint(parse(data, name, Options {})?) == ""
+            // Tags at the end are not audio.
+            let tagged = data.clone()
+            tagged.push_bytes(b"TAG")
+            tagged.push_bytes(std.bytes.Bytes.zeroed(125).view_of())
+            assert complaint(parse(tagged, name, Options {})?) == ""
+        }
+        for name in ["picture.flac", "vbr.mp3", "cbr_id3v23.mp3", "pcm.wav"] {
+            let data = load(name)?
+            data.truncate(data.len() * 3 / 4)
+            let text = complaint(parse(data, name, Options {})?)
+            assert text.starts_with("incomplete: ") && text.ends_with("% of the audio is there")
+        }
+        // The index is at the end of this one.
+        let data = load("aac.m4a")?
+        data.truncate(data.len() - 100)
+        assert complaint(parse(data, "", Options {})?) == "incomplete: the index is cut off"
+        data.truncate(2000)
+        assert complaint(parse(data, "", Options {})?).ends_with("% of the audio is there")
+    }
+}
+
 test "years in dates of all kinds" {
     for date in ["2020", "2020-02-07", "07-02-2020", "7 Feb 2020", "2020-2-7", "20200207", "07022020", " 2020/02"] {
         assert read_year(date) == .Some(2020)
