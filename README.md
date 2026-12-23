@@ -52,9 +52,12 @@ import { promisify } from "node:util"
 
 const run = promisify(execFile)
 
+// Enough for covers of 45 MB. A file that was made to cause trouble fails, instead of filling the memory of the server.
+const LIMITS = { maxBuffer: 64 * 1024 * 1024, timeout: 10_000 }
+
 export async function parseFile(path, { duration = false, skipCovers = false } = {}) {
 	const options = [duration && "--duration", skipCovers && "--skip-covers"].filter(Boolean)
-	const { stdout } = await run("bloodtag", [...options, "--", path], { maxBuffer: Infinity })
+	const { stdout } = await run("bloodtag", [...options, "--", path], LIMITS)
 	const metadata = JSON.parse(stdout)
 	for (const picture of metadata.common.picture ?? []) picture.data = Buffer.from(picture.data, "base64")
 	return metadata
