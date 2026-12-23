@@ -1,0 +1,146 @@
+/// What is right, whatever music-metadata says. Expectations are worked out by hand, or from what ffmpeg decodes.
+namespace bloodtag
+
+priv fn read(name: str) -> Metadata needs { std.sys.Fs } fails { std.sys.IoError, Stop } { parse(load(name)?, name, EVERYTHING)? }
+
+priv fn is_near(got: Option<f64>, want: f64, slack: f64) -> bool { if got is .Some(x) { (x - want).abs() <= slack } else { false } }
+
+test "the duration of an MP3 file that starts with silence" {
+    provide { std.sys.Host } {
+        // Two seconds, the first of them silent, encoded with a variable bitrate and no Xing header.
+        let m = read("truth_silence_first.mp3")?
+        assert is_near(m.format.duration, 2.037551, 0.001)
+        assert m.format.codec_profile == .Some("VBR")
+        assert is_near(m.format.bitrate, 11000.0 * 8.0 / 2.037551, 1.0)
+        assert is_near(read("vbr_no_xing.mp3")?.format.duration, 0.6269, 0.03)
+    }
+}
+
+test "junk does not disturb the count of MP3 frames" {
+    provide { std.sys.Host } {
+        let clean = load("truth_silence_first.mp3")?
+        let want = parse(clean, "", EVERYTHING)?.format.duration
+        // In front, with something that looks like a frame, between two frames, and at the end.
+        let junk: Vec<u8> = [0xff, 0xfb, 0x90, 0x64, 1, 2, 3, 0xff, 0xe0, 0, 0, 0]
+        let data: Vec<u8> = []
+        data.push_bytes(junk)
+        let .Some(first) = frame_at(clean, 0, clean.len()) else { fail Stop.End }
+        data.push_bytes(clean[0..first.1])
+        data.push_bytes(junk)
+        data.push_bytes(clean[first.1..clean.len()])
+        data.push_bytes(junk)
+        let got = parse(data, "x.mp3", EVERYTHING)?.format.duration
+        // The one frame between junk has no neighbours to vouch for it.
+        assert is_near(got, want ?? 0.0, 0.027)
+    }
+}
+
+test "chapters that are stored together" {
+    provide { std.sys.Host } {
+        let data = load("truth_chapters.m4b")?
+        for from_nero in [false, true] {
+            // Without the reference to the text track, only the list that Nero came up with is left.
+            if from_nero {
+                let at = std.bytes.find(data, 0, data.len(), "chap")
+                data[at] = 'x'
+            }
+            let m = parse(data, "", EVERYTHING)?
+            let .Some(chapters) = m.format.chapters else { fail Stop.End }
+            assert [c.title.clone() for c in chapters] == ["One", "Two", "Three"]
+            assert [c.sample_offset for c in chapters] == [0u64, 16000, 40000]
+        }
+    }
+}
+
+test "the duration of a fragmented MP4 file" {
+    provide { std.sys.Host } {
+        let m = read("truth_fragments.m4a")?
+        // Three seconds and what the encoder adds in front.
+        assert m.format.duration == .Some(3.128)
+        assert is_near(m.format.bitrate, 7767.0, 10.0)
+    }
+}
+
+test "WAV files that are not plain 16-bit PCM" {
+    provide { std.sys.Host } {
+        let packed = read("truth_adpcm.wav")?
+        assert packed.format.duration == .Some(2.0)
+        // 8,192 bytes in two seconds.
+        assert packed.format.bitrate == .Some(32768.0)
+        assert packed.format.lossless == .Some(false)
+        let fine = read("truth_24_bits.wav")?
+        assert fine.format.codec == .Some("PCM")
+        assert fine.format.lossless == .Some(true)
+        assert fine.format.bitrate == .Some(192000.0)
+    }
+}
+
+/// An MP3 file without audio, that has an ID3v2.4 tag, an ID3v1 tag, and an APEv2 tag if there are items for it.
+priv fn with_tags(frames: [(str, str)], items: [(str, str)], track: u8) -> Vec<u8> {
+    let bodies: Vec<(str, Vec<u8>)> = []
+    for (name, value) in frames { bodies.push((name.clone(), std.bytes.of_str("\u{3}$value"))) }
+    let data = id3(4, 0, bodies)
+    data.push_bytes(std.bytes.Bytes.zeroed(200).view_of())
+    if items.len() > 0 {
+        let body: Vec<u8> = []
+        for (name, value) in items {
+            body.push_u32_le(value.len().to_u32())
+            body.push_u32_le(0)
+            body.push_str(name)
+            body.push_byte(0)
+            body.push_str(value)
+        }
+        data.push_bytes(body)
+        data.push_str("APETAGEX")
+        data.push_u32_le(2000)
+        data.push_u32_le((body.len() + 32).to_u32())
+        data.push_u32_le(items.len().to_u32())
+        data.push_bytes(std.bytes.Bytes.zeroed(12).view_of())
+    }
+    let old = std.bytes.Bytes.zeroed(128)
+    old.copy_from_str(0, "TAG", 0, 3)
+    old.copy_from_str(3, "Old title", 0, 9)
+    old.copy_from_str(33, "Old artist", 0, 10)
+    old.copy_from_str(93, "1999", 0, 4)
+    old.set(126, track)
+    data.push_bytes(old.view_of())
+    data
+}
+
+priv fn year(m: Metadata) -> i64 {
+    if m.common.find("year") is .Some(tag) { if tag.values[0] is .Int(n) { return n } }
+    0
+}
+
+priv fn artist_list(m: Metadata) -> Vec<str> {
+    let names: Vec<str> = []
+    if m.common.find("artists") is .Some(tag) { for value in tag.values { if value is .Text(name) { names.push(name.clone()) } } }
+    names
+}
+
+test "when tags contradict each other, the better one counts for all it says" {
+    let frames = [("TIT2", "Title"), ("TPE1", "Artist"), ("TRCK", "3/12"), ("TDRC", "2019-03-04")]
+    let m = parse(with_tags(frames, [], 8), "x.mp3", Options {})?
+    assert text(m, "title") == "Title"
+    assert m.common.track == (Position { no: .Some(3), of: .Some(12) })
+    assert year(m) == 2019
+    assert artist_list(m) == ["Artist"]
+    // APEv2 comes after ID3v2 in the file, but before it in rank.
+    let better = parse(with_tags(frames, [("Track", "5"), ("Artist", "Other"), ("Year", "2020")], 8), "x.mp3", Options {})?
+    assert better.common.track == (Position { no: .Some(5) })
+    assert year(better) == 2020
+    assert text(better, "artist") == "Other"
+    assert artist_list(better) == ["Other"]
+}
+
+test "when tags agree, they complete each other" {
+    let m = parse(with_tags([("TRCK", "3")], [], 3), "x.mp3", Options {})?
+    assert m.common.track == (Position { no: .Some(3) })
+    // The total is from the worse tag, about the same track.
+    let more = parse(with_tags([("TRCK", "3/12")], [("Track", "3")], 0), "x.mp3", Options {})?
+    assert more.common.track == (Position { no: .Some(3), of: .Some(12) })
+    // Nothing better than ID3v1.
+    let old = parse(with_tags([("TIT2", "Title")], [], 8), "x.mp3", Options {})?
+    assert old.common.track.no == .Some(8)
+    assert year(old) == 1999
+}

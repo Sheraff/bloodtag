@@ -2,7 +2,7 @@
 namespace bloodtag
 
 /// A tag with one frame after another, each of them a name and a body.
-priv fn id3(version: u8, flags: u8, frames: [(str, Vec<u8>)]) -> Vec<u8> {
+fn id3(version: u8, flags: u8, frames: [(str, Vec<u8>)]) -> Vec<u8> {
     let body: Vec<u8> = []
     for (name, data) in frames {
         body.push_str(name)
@@ -25,7 +25,7 @@ priv fn atom(name: str, body: [u8]) -> Vec<u8> {
     out
 }
 
-priv fn text(m: Metadata, name: str) -> str { (m.common.text(name) ?? "").clone() }
+fn text(m: Metadata, name: str) -> str { (m.common.text(name) ?? "").clone() }
 
 test "genres" {
     assert read_genres("Electronic") == ["Electronic"]

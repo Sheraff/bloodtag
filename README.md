@@ -32,7 +32,7 @@ ReplayGain, MusicBrainz and AcoustID identifiers.
 
 | Option | music-metadata | |
 |---|---|---|
-| `--duration` | `duration` | Read the whole file if that is what it takes to know the duration (VBR MP3 without a Xing header, raw AAC, and WebM recorded by browsers) |
+| `--duration` | `duration` | Read the whole file if that is what it takes to know the duration (MP3 without a Xing header, raw AAC, and WebM recorded by browsers). Without it, the duration of such an MP3 is an estimate from its first frames, or missing |
 | `--skip-covers` | `skipCovers` | Leave out artwork |
 | `--chapters` | `includeChapters` | Include the chapters of audiobooks |
 | `--native` | | Include `native`, the tags under the names they have in the file |
@@ -60,15 +60,23 @@ export async function parseFile(path, { duration = false, skipCovers = false } =
 
 ## Differences from music-metadata
 
-Of the 186 files in music-metadata's test suite, 154 give the same result in every field of `format`, `common` and
+Of the 186 files in music-metadata's test suite, 124 give the same result in every field of `format`, `common` and
 `native`. In the others, bloodtag does better:
 
+- **MP3**: with `--duration`, frames are counted if there is no Xing header. music-metadata takes a file for constant
+  bitrate if its first three frames are alike, as they are in silence, and can be off by a factor of four. The bitrate does
+  not count tags and artwork, and is an average if it varies.
+- **Tags that contradict each other**: a track number, year or artist of a better tag is not mixed with that of a worse one,
+  such as an old ID3v1 tag at the end of the file.
 - **ID3v2**: tags with unsynchronization (ID3v2.2 and 2.3), UTF-16 without a byte order mark, and the names of
   encapsulated objects (`GEOB`) are read correctly. URLs do not end in NULs.
 - **ID3v1**: the end of a long comment is not taken for a track number.
 - **WAV and AIFF**: text that is not ASCII is read as UTF-8 or Latin-1 instead of being garbled.
-- **MP4**: 64-bit sizes and times work.
-- **Ogg**: the duration is known even if there is junk after the audio, and the bitrate of Opus does not count artwork.
+- **MP4**: 64-bit sizes and times work, and fragmented files have a duration. All chapters are found, at the times the file
+  gives, and those written by Nero as well.
+- **WAV**: the bitrate of compressed audio is calculated instead of assumed, `lossless` goes by the codec, and 24-bit PCM is
+  called that.
+- **Ogg**: the duration is known even if there is junk after the audio, leaves out a last page that was cut off, and the bitrate of Opus does not count artwork.
   Speex files have tags.
 - **Matroska and WebM**: files that do not say how long they are, such as recordings made by browsers, have a title, and with
   `--duration` a duration. `--skip-covers` works. Damaged files give what can still be read.
@@ -108,13 +116,18 @@ blood build -o bloodtag
 
 ## Tests
 
-`blood test` checks 36 small files against what music-metadata says about them, the differences above, and that damaged
-files do no harm. To compare with music-metadata itself, on its own samples or on your music:
+`blood test` compares 36 small files with what music-metadata says about them, and where that is wrong or silent, checks
+what is right, worked out by hand or decoded by ffmpeg (`tests/truth_tests.blood`). It also checks that damaged files do no
+harm.
+
+music-metadata is the reference for names and shapes, not for the truth. Two programs compare more files, such as
+music-metadata's samples or your own music, with it and with ffmpeg:
 
 ```sh
 git clone --depth 1 --branch v8.1.4 https://github.com/Borewit/music-metadata /tmp/music-metadata
 cd tests/compare && npm install
 node compare.mjs ../../bloodtag /tmp/music-metadata/test/samples
+node ffmpeg.mjs ../../bloodtag /tmp/music-metadata/test/samples
 ```
 
 ## Library

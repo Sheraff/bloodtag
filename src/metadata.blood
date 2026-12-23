@@ -187,6 +187,8 @@ pub struct Common {
     pub movement_index: Position = Position {}
     /// The others, under the names music-metadata gives them.
     pub tags: Vec<CommonTag> = []
+    /// Of the tags that positions come from: the track, the disk and the movement.
+    priv ranks: [u64; 3] = [1000, 1000, 1000]
 }
 
 pub struct CommonTag {
@@ -295,7 +297,35 @@ priv fn read_position(value: Value) -> Position {
 
 priv fn nonzero(n: Option<i64>) -> Option<i64> { if n == .Some(0) { .None } else { n } }
 
-priv fn moved(new: Position, old: Position) -> Position { Position { no: new.no, of: if old.of is .Some(_) { old.of } else { new.of } } }
+/// Combine positions from tags of different rank. The worse one only completes the better one, and only if they do not
+/// contradict each other: 3 of 12 and 8 do not make 8 of 12.
+priv fn complete(better: Position, worse: Position) -> Position {
+    let agree = better.no is .None || worse.no is .None || better.no == worse.no
+    if !agree { return better }
+    Position { no: if better.no is .Some(_) { better.no } else { worse.no }, of: if better.of is .Some(_) { better.of } else { worse.of } }
+}
+
+/// Set one of the three positions. A `total` is only the second half of one.
+priv fn Metadata.set_position(mut m: Metadata, which: u64, rank: u64, new: Position, total: bool) {
+    if new == (Position {}) { return }
+    let old = [m.common.track, m.common.disk, m.common.movement_index][which]
+    let known = m.common.ranks[which]
+    let next = if rank < known {
+        complete(new, old)
+    } else if rank > known {
+        complete(old, new)
+    } else if total {
+        Position { no: old.no, of: new.of }
+    } else {
+        Position { no: new.no, of: if old.of is .Some(_) { old.of } else { new.of } }
+    }
+    m.common.ranks[which] = std.num.min(rank, known)
+    match which {
+        0 => { m.common.track = next },
+        1 => { m.common.disk = next },
+        _ => { m.common.movement_index = next },
+    }
+}
 
 /// Set a common tag from a tag of the given rank.
 priv fn Metadata.set_common(mut m: Metadata, rank: u64, name: str, move value: Value) {
@@ -305,6 +335,10 @@ priv fn Metadata.set_common(mut m: Metadata, rank: u64, name: str, move value: V
             if m.common.rank_of("artist") == rank {
                 m.set_common(DERIVED, "artists", move value)
                 return
+            }
+            // A better source than before: forget the list that was made of the other.
+            if rank < m.common.rank_of("artist") && m.common.rank_of("artists") == DERIVED {
+                m.common.tags.retain { t => t.name != "artists" }
             }
             if m.common.index_of("artists") is .None { m.store(DERIVED, "artists", value.clone()) }
         },
@@ -328,27 +362,27 @@ priv fn Metadata.set_common(mut m: Metadata, rank: u64, name: str, move value: V
             }
         },
         "totaltracks" => {
-            m.common.track.of = as_int(value)
+            m.set_position(0, rank, Position { of: as_int(value) }, true)
             return
         },
         "totaldiscs" => {
-            m.common.disk.of = as_int(value)
+            m.set_position(1, rank, Position { of: as_int(value) }, true)
             return
         },
         "movementTotal" => {
-            m.common.movement_index.of = as_int(value)
+            m.set_position(2, rank, Position { of: as_int(value) }, true)
             return
         },
         "track" => {
-            m.common.track = moved(read_position(value), m.common.track)
+            m.set_position(0, rank, read_position(value), false)
             return
         },
         "disk" => {
-            m.common.disk = moved(read_position(value), m.common.disk)
+            m.set_position(1, rank, read_position(value), false)
             return
         },
         "movementIndex" => {
-            m.common.movement_index = moved(read_position(value), m.common.movement_index)
+            m.set_position(2, rank, read_position(value), false)
             return
         },
         "bpm" | "year" | "originalyear" | "discogs_label_id" | "discogs_release_id" | "discogs_master_release_id"
@@ -360,7 +394,7 @@ priv fn Metadata.set_common(mut m: Metadata, rank: u64, name: str, move value: V
             if value is .Text(text) {
                 let start = 0u64
                 for _ in 0..4 { if start < text.len() { start += std.bytes.utf8_step(text, start) ?? 1 } }
-                if leading_int(text[0..start]) is .Some(year) { m.set_year(year) }
+                if leading_int(text[0..start]) is .Some(year) { m.store(rank, "year", .Int(year)) }
             }
         },
         "replaygain_track_gain" | "replaygain_track_peak" | "replaygain_album_gain" | "replaygain_album_peak" => {
@@ -394,15 +428,6 @@ priv fn Metadata.set_common(mut m: Metadata, rank: u64, name: str, move value: V
         _ => {},
     }
     m.store(rank, name, move value)
-}
-
-/// A year taken from a date gives way to any other.
-priv fn Metadata.set_year(mut m: Metadata, year: i64) {
-    if m.common.index_of("year") is .Some(i) {
-        m.common.tags[i].values = [.Int(year)]
-    } else {
-        m.common.tags.push(CommonTag { name: "year", values: [.Int(year)], is_list: false, rank: UNRANKED })
-    }
 }
 
 priv fn Metadata.store(mut m: Metadata, rank: u64, name: str, move value: Value) {

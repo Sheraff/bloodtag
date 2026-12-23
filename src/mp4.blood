@@ -18,6 +18,13 @@ priv struct TrackAtoms {
     fixed_size: u32 = 0
     offsets: Vec<u8> = []
     wide_offsets: bool = false
+    /// What it is: `soun`, `text`, or others.
+    kind: str = ""
+    /// Whether samples come before the first fragment, how long those in fragments are together, and how long each is, unless
+    /// the fragment says otherwise.
+    has_samples: bool = false
+    fragments: u64 = 0
+    sample_time: u32 = 0
 }
 
 priv fn find_codec(format: str) -> Option<(str, bool)> {
@@ -43,7 +50,13 @@ priv struct Movie {
     tracks: Vec<TrackAtoms> = []
     /// The size of the audio.
     media: u64 = 0
+    /// Which track the current fragment is about, and how long its samples are.
+    fragment: Option<(u64, u32)> = .None
+    /// Chapters as Nero wrote them: their starts, in units of 100 nanoseconds, and titles.
+    nero: Vec<(u64, str)> = []
 }
+
+priv fn Movie.track_index(v: Movie, id: u32) -> Option<u64> { v.tracks.find_index { t => t.id == id } }
 
 fn read_mp4(mut m: Metadata, data: [u8]) {
     let movie = Movie {}
@@ -71,7 +84,9 @@ fn read_mp4(mut m: Metadata, data: [u8]) {
         m.format.channels = .Some(channels.to_u64())
         m.format.lossless = track.lossless
         if track.scale > 0 {
-            let seconds = track.duration.to_f64() / track.scale.to_f64()
+            // The header of a fragmented file is about what comes before the first fragment, if it says anything.
+            let before = if track.fragments == 0 || track.has_samples { track.duration.to_f64() } else { 0.0 }
+            let seconds = (before + track.fragments.to_f64()) / track.scale.to_f64()
             m.format.duration = .Some(seconds)
             if seconds > 0.0 && movie.media > 0 { m.format.bitrate = .Some(8.0 * movie.media.to_f64() / seconds) }
         }
@@ -103,7 +118,7 @@ priv fn read_atoms(mut m: Metadata, mut movie: Movie, data: [u8], place: u64, pa
             continue
         }
         match name {
-            "moov" | "udta" | "trak" | "mdia" | "minf" | "stbl" | "ilst" | "tref" => {
+            "moov" | "udta" | "trak" | "mdia" | "minf" | "stbl" | "ilst" | "tref" | "mvex" | "moof" | "traf" => {
                 if depth < 16 { read_atoms(mut m, mut movie, body, at, name, depth + 1) }
             },
             // In MP4 files, but not in QuickTime's, a version comes first.
@@ -111,7 +126,7 @@ priv fn read_atoms(mut m: Metadata, mut movie: Movie, data: [u8], place: u64, pa
                 let from: u64 = if body.len() >= 8 && body[4..8] == b"hdlr" { 0 } else { std.num.min(4, body.len()) }
                 if depth < 16 { read_atoms(mut m, mut movie, body[from..body.len()], at + from, name, depth + 1) }
             },
-            "mdat" => { movie.media = size },
+            "mdat" => { movie.media += std.num.min(size, 1u64 << 48) },
             _ => {
                 read_atom(mut m, mut movie, name, body) catch { Stop.End | Stop.Invalid { .. } => { m.warn("MP4: atom $name is damaged") } }
             },
@@ -164,6 +179,53 @@ priv fn read_atom(mut m: Metadata, mut movie: Movie, name: str, body: [u8]) fail
             movie.tracks.push(TrackAtoms { id: r.u32_be()? })
             return
         },
+        "chpl" => {
+            if !m.options.chapters { return }
+            // Version 1 has four more bytes that nobody uses.
+            let _ = r.take(if r.u32_be()? >> 24 == 0 { 0 } else { 4 })?
+            for _ in 0..r.u8()? {
+                let start = r.u64_be()?
+                let length = r.u8()?.to_u64()
+                movie.nero.push((start, std.text.from_utf8_lossy(r.take(length)?)))
+            }
+            return
+        },
+        "trex" => {
+            r.skip(4)
+            let id = r.u32_be()?
+            r.skip(4)
+            let time = r.u32_be()?
+            let .Some(i) = movie.track_index(id) else { return }
+            movie.tracks[i].sample_time = time
+            return
+        },
+        "tfhd" => {
+            movie.fragment = .None
+            let flags = r.u32_be()?
+            let id = r.u32_be()?
+            let .Some(i) = movie.track_index(id) else { return }
+            // Where the data is, and which description it goes by.
+            r.skip((if (flags & 1) != 0 { 8 } else { 0 }) + (if (flags & 2) != 0 { 4 } else { 0 }))
+            movie.fragment = .Some((i, if (flags & 8) != 0 { r.u32_be()? } else { movie.tracks[i].sample_time }))
+            return
+        },
+        "trun" => {
+            let .Some((i, usual)) = movie.fragment else { return }
+            let flags = r.u32_be()?
+            let count = r.u32_be()?.to_u64()
+            if (flags & 0x100) == 0 {
+                movie.tracks[i].lengthen(count * usual.to_u64())
+                return
+            }
+            r.skip((if (flags & 1) != 0 { 4 } else { 0 }) + (if (flags & 4) != 0 { 4 } else { 0 }))
+            // Each sample has a duration, and up to three other fields.
+            let others = ((flags >> 9) & 1) + ((flags >> 10) & 1) + ((flags >> 11) & 1)
+            for _ in 0..count {
+                movie.tracks[i].lengthen(r.u32_be()?.to_u64())
+                r.skip(others.to_u64() * 4)
+            }
+            return
+        },
         "date" => {
             m.add(.Itunes, name, .Text(std.text.from_utf8_lossy(body)))
             return
@@ -172,6 +234,7 @@ priv fn read_atom(mut m: Metadata, mut movie: Movie, name: str, body: [u8]) fail
     }
     if movie.tracks.is_empty() { return }
     let at = movie.tracks.len() - 1
+    if name == "stts" { movie.tracks[at].has_samples = body.len() >= 8 && std.bytes.load_u32_be(body, 4) > 0 }
     // The tables that locate samples can be large.
     if name.starts_with("st") && name != "stsd" && !m.options.chapters { return }
     match name {
@@ -196,6 +259,8 @@ priv fn read_atom(mut m: Metadata, mut movie: Movie, name: str, body: [u8]) fail
                 movie.tracks[at].codecs.push(Track { codec: codec_name, kind, audio })
             }
         },
+        // The first is about the track. QuickTime has another about the data.
+        "hdlr" => { if body.len() >= 12 && movie.tracks[at].kind.is_empty() { movie.tracks[at].kind = latin1(body[8..12]) } },
         "chap" => { while r.left() >= 4 { movie.tracks[at].chapters.push(r.u32_be()?) } },
         "stts" => {
             r.skip(4)
@@ -231,6 +296,9 @@ priv fn read_sound(entry: [u8]) -> Option<TrackAudio> {
         channels: .Some(std.bytes.load_i16_be(entry, 20).to_i64())
     })
 }
+
+/// Add the duration of samples in a fragment. Nothing real comes near the limits, which only keep numbers from overflowing.
+priv fn TrackAtoms.lengthen(mut t: TrackAtoms, time: u64) { t.fragments = std.num.min(t.fragments + std.num.min(time, 1u64 << 48), 1u64 << 60) }
 
 /// Read an item of the `ilst` atom, which is at `place` in the file.
 priv fn read_item(mut m: Metadata, name: str, body: [u8], place: u64) {
@@ -288,56 +356,80 @@ priv fn read_integer(data: [u8], signed: bool) -> Option<Value> {
     .Some(if value >> 63 == 0 { .Int(value.to_i64()) } else { .Number(value.to_f64()) })
 }
 
-/// Chapters are the samples of a text track.
+/// More than any book has, and few enough to be harmless.
+priv const MOST_CHAPTERS: u64 = 10000
+
+/// Chapters are the samples of a text track, or else a list that Nero came up with.
 priv fn read_chapters(mut m: Metadata, movie: Movie, data: [u8]) {
-    let .Some(i) = movie.tracks.find_index { t => t.chapters.len() > 0 } else { return }
-    let track = movie.tracks[i]
-    let .Some(j) = movie.tracks.find_index { t => t.id == track.chapters[0] } else { return }
-    let titles = movie.tracks[j]
     let chapters: Vec<Chapter> = []
-    for n in 0..titles.chunk_count() {
-        let size = titles.fixed_size.to_u64()
-        if size == 0 {
-            if n * 4 + 4 > titles.sizes.len() { break }
-            size = std.bytes.load_u32_be(titles.sizes, n * 4).to_u64()
+    let with_chapters = movie.tracks.find_index { t => t.chapters.len() > 0 }
+    if with_chapters is .Some(i) {
+        let track = movie.tracks[i]
+        // Another track with chapters can have a picture for each.
+        for id in track.chapters {
+            let .Some(j) = movie.track_index(id) else { continue }
+            if movie.tracks[j].kind != "text" { continue }
+            chapters = movie.tracks[j].read_titles(data, track.scale)
+            break
         }
-        let at = titles.chunk_offset(n)
-        if size < 2 || at > data.len() || size > data.len() - at { break }
-        let sample = data[at..at + size]
-        let length = std.num.min(std.bytes.load_u16_be(sample, 0).to_u64(), size - 2)
-        chapters.push(Chapter {
-            title: std.text.from_utf8_lossy(sample[2..2 + length])
-            sample_offset: track.time_at(at + size)
-        })
     }
-    m.format.chapters = .Some(move chapters)
+    if chapters.is_empty() {
+        let rate = (m.format.sample_rate ?? 0.0) / 1e7
+        for (start, title) in movie.nero {
+            chapters.push(Chapter { title: title.clone(), sample_offset: (start.to_f64() * rate).round().to_u64() })
+        }
+    }
+    if chapters.len() > 0 { m.format.chapters = .Some(move chapters) }
+}
+
+/// Read each sample of a text track, and when it starts in units of another `scale`.
+priv fn TrackAtoms.read_titles(t: TrackAtoms, data: [u8], scale: u32) -> Vec<Chapter> {
+    let chapters: Vec<Chapter> = []
+    let ratio = if t.scale > 0 { scale.to_f64() / t.scale.to_f64() } else { 0.0 }
+    let sample = 0u64
+    let start = 0.0f64
+    // The current row in the tables of runs and times, and how many samples the latter is still about.
+    let run = 0u64
+    let row = 0u64
+    let left = if t.times.len() >= 8 { std.bytes.load_u32_be(t.times, 0) } else { 0 }
+    for chunk in 0..t.chunk_count() {
+        // A run says how many samples chunks have, from its first chunk until the next run.
+        while (run + 2) * 12 <= t.runs.len() && std.bytes.load_u32_be(t.runs, (run + 1) * 12).to_u64() <= chunk + 1 { run += 1 }
+        if (run + 1) * 12 > t.runs.len() { return chapters }
+        let at = t.chunk_offset(chunk)
+        for _ in 0..std.bytes.load_u32_be(t.runs, run * 12 + 4) {
+            let size = t.fixed_size.to_u64()
+            if size == 0 {
+                if sample * 4 + 4 > t.sizes.len() { return chapters }
+                size = std.bytes.load_u32_be(t.sizes, sample * 4).to_u64()
+            }
+            if at > data.len() || size > data.len() - at || chapters.len() == MOST_CHAPTERS { return chapters }
+            // The length of the title comes before it. There can be styles after it.
+            let title = ""
+            if size >= 2 {
+                let length = std.num.min(std.bytes.load_u16_be(data, at).to_u64(), size - 2)
+                let text = data[at + 2..at + 2 + length]
+                let wide = length >= 2 && (std.bytes.load_u16_be(text, 0) == 0xfeff || std.bytes.load_u16_be(text, 0) == 0xfffe)
+                title = decode(text, if wide { .Utf16 } else { .Utf8 })
+            }
+            chapters.push(Chapter { title, sample_offset: (start * ratio).round().to_u64() })
+            at += size
+            sample += 1
+            while left == 0 && (row + 2) * 8 <= t.times.len() {
+                row += 1
+                left = std.bytes.load_u32_be(t.times, row * 8)
+            }
+            if left > 0 {
+                left -= 1
+                start += std.bytes.load_u32_be(t.times, row * 8 + 4).to_f64()
+            }
+        }
+    }
+    chapters
 }
 
 priv fn TrackAtoms.chunk_count(t: TrackAtoms) -> u64 { t.offsets.len() / (if t.wide_offsets { 8 } else { 4 }) }
 
 priv fn TrackAtoms.chunk_offset(t: TrackAtoms, n: u64) -> u64 {
     if t.wide_offsets { std.bytes.load_u64_be(t.offsets, n * 8) } else { std.bytes.load_u32_be(t.offsets, n * 4).to_u64() }
-}
-
-/// The time, in the track's scale, of the first chunk at or after a position in the file.
-@overflow(wrap)
-priv fn TrackAtoms.time_at(t: TrackAtoms, position: u64) -> u64 {
-    let chunks = 0u64
-    while chunks < t.chunk_count() && t.chunk_offset(chunks) < position { chunks += 1 }
-    // Count the samples in the chunks before.
-    let samples = 0u64
-    let runs = t.runs.len() / 12
-    for i in 0..runs {
-        let first = std.num.max(std.bytes.load_u32_be(t.runs, i * 12).to_u64(), 1) - 1
-        let end = if i + 1 < runs { std.num.max(std.bytes.load_u32_be(t.runs, i * 12 + 12).to_u64(), 1) - 1 } else { chunks }
-        let end = std.num.min(end, chunks)
-        if end > first { samples += (end - first) * std.bytes.load_u32_be(t.runs, i * 12 + 4).to_u64() }
-    }
-    let time = 0u64
-    for i in 0..t.times.len() / 8 {
-        let count = std.num.min(std.bytes.load_u32_be(t.times, i * 8).to_u64(), samples)
-        time += count * std.bytes.load_u32_be(t.times, i * 8 + 4).to_u64()
-        samples -= count
-    }
-    time
 }

@@ -84,6 +84,8 @@ priv fn last_granule(data: [u8], serial: u32, from: u64) -> Option<u64> {
             if at >= data.len() { break }
             if read_page(data, at) is .Some(page) {
                 if page.serial != serial { foreign = true }
+                // Cut off: its audio is not there either.
+                if page.end > data.len() { break }
                 if page.serial == serial && page.granule != std.u64.MAX { found = .Some(page.granule) }
                 // Songs joined into one file: the first one is what the tags are about.
                 if page.serial == serial && (page.flags & 4) != 0 { break }

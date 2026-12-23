@@ -21,7 +21,7 @@ fn read_flac(mut m: Metadata, start: Reader) fails { Stop } {
         if (kind & 0x80) != 0 { break }
     }
     if m.format.duration is .Some(seconds) { m.format.bitrate = .Some(8.0 * r.left().to_f64() / seconds) }
-    read_trailing_tags(mut m, r.data, r.at)?
+    let _ = read_trailing_tags(mut m, r.data, r.at)?
 }
 
 priv fn read_stream_info(mut m: Metadata, block: [u8]) fails { Stop } {

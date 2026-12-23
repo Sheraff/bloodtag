@@ -61,7 +61,7 @@ fn read_wavpack(mut m: Metadata, data: [u8]) fails { Stop } {
             m.format.bitrate = .Some((audio * 8).to_f64() / seconds)
         }
     }
-    read_trailing_tags(mut m, data, r.at)?
+    let _ = read_trailing_tags(mut m, data, r.at)?
 }
 
 /// Read what is in a block next to the audio.

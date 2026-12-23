@@ -20,12 +20,17 @@ priv fn wave_codec(format: u16) -> str {
     }
 }
 
+/// Whether audio is stored as it is: PCM or floating point.
+priv fn is_uncompressed(codec: u16) -> bool { codec == 1 || codec == 3 }
+
 fn read_wave(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     r.skip(12)
     m.format.container = .Some("WAVE")
     let samples: Option<f64> = .None
     let block = 0u64
+    let bytes_per_second = 0u64
+    let codec = 0u16
     let rate = 0.0f64
     while r.left() >= 8 {
         let id = latin1(r.take(4)?)
@@ -38,26 +43,36 @@ fn read_wave(mut m: Metadata, data: [u8]) fails { Stop } {
                 if body.len() < 16 { fail Stop.Invalid { reason: "the WAVE format is cut off" } }
                 rate = std.bytes.load_u32_le(body, 4).to_f64()
                 block = std.bytes.load_u16_le(body, 12).to_u64()
-                m.format.codec = .Some(wave_codec(std.bytes.load_u16_le(body, 0)))
+                bytes_per_second = std.bytes.load_u32_le(body, 8).to_u64()
+                codec = std.bytes.load_u16_le(body, 0)
+                // "Extensible": what it really is comes later.
+                if codec == 0xfffe && body.len() >= 26 { codec = std.bytes.load_u16_le(body, 24) }
+                m.format.codec = .Some(wave_codec(codec))
                 m.format.channels = .Some(std.bytes.load_u16_le(body, 2).to_u64())
                 m.format.sample_rate = .Some(rate)
                 m.format.bits_per_sample = .Some(std.bytes.load_u16_le(body, 14).to_u64())
-                m.format.bitrate = .Some(block.to_f64() * rate * 8.0)
+                m.format.lossless = .Some(is_uncompressed(codec))
+                // In compressed audio, a block has many samples.
+                let plain = is_uncompressed(codec) || bytes_per_second == 0
+                m.format.bitrate = .Some(if plain { block.to_f64() * rate * 8.0 } else { (bytes_per_second * 8).to_f64() })
             },
-            // Only there if the audio is compressed.
+            // The number of samples of compressed audio, which cannot be told from its size.
             "fact" => {
-                m.format.lossless = .Some(false)
                 if body.len() >= 4 { samples = .Some(std.bytes.load_u32_le(body, 0).to_f64()) }
             },
             "data" => {
-                if m.format.lossless is .None { m.format.lossless = .Some(true) }
-                if samples is .None && block > 0 { samples = .Some(body.len().to_f64() / block.to_f64()) }
+                if is_uncompressed(codec) {
+                    if block > 0 { samples = .Some(body.len().to_f64() / block.to_f64()) }
+                } else if (samples ?? 0.0) == 0.0 && bytes_per_second > 0 {
+                    samples = .Some(body.len().to_f64() / bytes_per_second.to_f64() * rate)
+                }
                 if (samples ?? 0.0) > 0.0 && rate > 0.0 {
                     m.format.samples = samples
-                    m.format.duration = .Some((samples ?? 0.0) / rate)
+                    let seconds = (samples ?? 0.0) / rate
+                    m.format.duration = .Some(seconds)
+                    // What the header says about compressed audio can be wrong.
+                    if !is_uncompressed(codec) { m.format.bitrate = .Some((body.len() * 8).to_f64() / seconds) }
                 }
-                // Four bits per sample.
-                if m.format.codec == .Some("ADPCM") { m.format.bitrate = .Some(352000.0) }
             },
             "LIST" => { if starts_with(body, "INFO") { read_info(mut m, mut Reader { data: body, at: 4 }) } },
             "id3 " | "ID3 " => read_embedded_id3(mut m, data, from, from + body.len()),

@@ -78,6 +78,6 @@ fn read_monkeys_audio(mut m: Metadata, data: [u8]) fails { Stop } {
     if read_footer(data[r.at..data.len()]) is .Some(header) {
         read_ape_items(mut m, data, r.at + 32, header)?
     } else {
-        read_trailing_tags(mut m, data, r.at)?
+        let _ = read_trailing_tags(mut m, data, r.at)?
     }
 }

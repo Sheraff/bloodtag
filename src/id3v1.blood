@@ -33,8 +33,8 @@ fn genre_name(code: u64) -> Option<str> { if code < GENRES.len() { .Some(GENRES[
 
 priv fn has_id3v1(data: [u8]) -> bool { data.len() >= SIZE && starts_with(data[data.len() - SIZE..data.len()], "TAG") }
 
-/// Read the tags at the end of a file whose start was read up to `from`.
-fn read_trailing_tags(mut m: Metadata, data: [u8], from: u64) fails { Stop } {
+/// Read the tags at the end of a file whose start was read up to `from`. Returns where they start.
+fn read_trailing_tags(mut m: Metadata, data: [u8], from: u64) -> u64 fails { Stop } {
     let end = data.len()
     let present = has_id3v1(data)
     if present {
@@ -46,10 +46,11 @@ fn read_trailing_tags(mut m: Metadata, data: [u8], from: u64) fails { Stop } {
         }
     }
     if ape_footer(data[0..end]) is .Some(footer) {
-        let start = if footer.size <= end { end - footer.size } else { return }
+        let start = if footer.size <= end { end - footer.size } else { return end }
         read_ape_items(mut m, data, start, footer)?
+        end = start
     }
-    if !present || from > data.len() - SIZE { return }
+    if !present || from > data.len() - SIZE { return end }
     let tag = data[data.len() - SIZE..data.len()]
     // ID3v1.1 took the last two bytes of the comment for a NUL and the track number. Some programs forget the NUL.
     let numbered = tag[126] != 0 && (tag[125] == 0 || tag[126] < 32)
@@ -60,6 +61,7 @@ fn read_trailing_tags(mut m: Metadata, data: [u8], from: u64) fails { Stop } {
     if numbered { m.add(.Id3v1, "track", .Int(tag[126].to_i64())) }
     add_field(mut m, "year", tag[93..97])
     if genre_name(tag[127].to_u64()) is .Some(genre) { m.add(.Id3v1, "genre", .Text(genre.clone())) }
+    end
 }
 
 priv fn add_field(mut m: Metadata, id: str, data: [u8]) {
