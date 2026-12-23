@@ -11,7 +11,7 @@
 //
 // The exit code is 0 only if files passed and none failed. Duration and bitrate come from the packets and from decoding them,
 // not from headers, which ffprobe believes even when they are wrong.
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -26,10 +26,15 @@ function* find(path) {
 
 const near = (got, want, ratio, least = 0) => Math.abs(got - want) <= Math.max(least, ratio * want)
 
-/** In seconds, by decoding all of it. */
-async function decode(path) {
-	const progress = await run("ffmpeg", "-nostdin", "-nostats", "-v", "quiet", "-progress", "-", "-i", path, "-map", "0:a:0", "-f", "null", "-").catch(() => "")
-	return Number(progress.match(/out_time_us=(\d+)/g)?.pop().split("=")[1] ?? 0) / 1e6
+/** In seconds, by decoding all of it to 8-bit mono at 48 kHz and counting the samples. */
+function decode(path) {
+	return new Promise((resolve) => {
+		const ffmpeg = spawn("ffmpeg", ["-nostdin", "-v", "quiet", "-i", path, "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "u8", "-"], { stdio: ["ignore", "pipe", "ignore"] })
+		let samples = 0
+		ffmpeg.stdout.on("data", (chunk) => { samples += chunk.length })
+		ffmpeg.on("error", () => resolve(0))
+		ffmpeg.on("close", () => resolve(samples / 48000))
+	})
 }
 
 /** In bytes, without artwork and what containers add. */
