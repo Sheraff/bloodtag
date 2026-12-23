@@ -124,8 +124,11 @@ priv struct Walk {
     bitrate: Option<u64> = .None
     /// The size of all AAC frames.
     total: u64 = 0
-    /// The size of the audio according to the Xing header.
+    /// The size of the audio and the number of frames according to the Xing header.
     stated_size: Option<u64> = .None
+    stated_frames: u64 = 0
+    /// The last frame that was read.
+    last: Option<FrameHeader> = .None
 }
 
 /// Go to the next byte that looks like the start of a frame. `false` at the end.
@@ -159,6 +162,10 @@ fn read_mpeg(mut m: Metadata, r: Reader) fails { Stop } {
     let w = Walk { r }
     w.run(mut m) catch { Stop.End => {}, _ => ? }
     let end = read_trailing_tags(mut m, r.data, w.r.at)?
+    if w.last is .Some(h) {
+        // Not by the header of the frame that says so. Some programs put one of another sample rate in front of the audio.
+        if w.stated_frames > 0 { m.format.duration = .Some((w.stated_frames * h.samples()).to_f64() / h.sample_rate.to_f64()) }
+    }
     if m.format.duration is .Some(seconds) {
         // The Xing header knows how large the audio was, even if the file was cut off since.
         let size = w.stated_size ?? (if end > w.start { end - w.start } else { 0 })
@@ -220,6 +227,12 @@ priv fn count_frames(data: [u8], from: u64, to: u64) -> Count {
                 continue
             }
         }
+        if in_step && is_cut_off(data, at, to, c.first) {
+            // Players play what there is of the last frame.
+            c.frames += 1
+            c.size += to - at
+            break
+        }
         at += 1
         in_step = false
     }
@@ -233,6 +246,13 @@ priv fn frame_at(data: [u8], at: u64, to: u64) -> Option<(FrameHeader, u64)> {
     let size = if h.layer == 0 { aac_frame_size(data, at) } else { h.size() }
     if size < 7 || size > to - at { return .None }
     .Some((h, size))
+}
+
+/// Whether the frame at `at` is like `first`, but goes on after the end.
+priv fn is_cut_off(data: [u8], at: u64, to: u64, first: Option<FrameHeader>) -> bool {
+    let .Some(like) = first else { return false }
+    let .Some(h) = read_header(data, at) else { return false }
+    h.layer != 0 && h.is_like(like) && h.size() > to - at
 }
 
 priv fn is_followed(data: [u8], at: u64, to: u64, h: FrameHeader) -> bool {
@@ -270,6 +290,7 @@ priv fn Walk.run(mut w: Walk, mut m: Metadata) fails { Stop } {
         }
         w.frames += 1
         describe(mut m, h)
+        w.last = .Some(h)
         if h.layer == 0 { w.aac_frame(mut m, h)? } else { w.mpeg_frame(mut m, h)? }
         if w.frames == 3 { return }
     }
@@ -302,12 +323,12 @@ priv fn Walk.mpeg_frame(mut w: Walk, mut m: Metadata, h: FrameHeader) fails { St
         // Info
         0x496e666f => {
             m.format.codec_profile = .Some("CBR")
-            if w.xing(mut m, h)? { return }
+            if w.xing(mut m)? { return }
         },
         // Xing
         0x58696e67 => {
             m.format.codec_profile = .Some("VBR")
-            if w.xing(mut m, h)? { return }
+            if w.xing(mut m)? { return }
         },
         // LAME
         0x4c414d45 => {
@@ -321,7 +342,7 @@ priv fn Walk.mpeg_frame(mut w: Walk, mut m: Metadata, h: FrameHeader) fails { St
 priv fn ascii(data: [u8]) -> str { latin1(trim_nuls(data)) }
 
 /// Read what follows `Xing` or `Info` in the first frame. Returns whether that tells the duration.
-priv fn Walk.xing(mut w: Walk, mut m: Metadata, h: FrameHeader) -> bool fails { Stop } {
+priv fn Walk.xing(mut w: Walk, mut m: Metadata) -> bool fails { Stop } {
     let flags = w.r.u32_be()?
     let frames = if (flags & 1) != 0 { w.r.u32_be()? } else { 0 }
     let bytes = if (flags & 2) != 0 { w.r.u32_be()? } else { 0 }
@@ -345,7 +366,7 @@ priv fn Walk.xing(mut w: Walk, mut m: Metadata, h: FrameHeader) -> bool fails { 
         }
     }
     if bytes > 0 { w.stated_size = .Some(bytes.to_u64()) }
-    if frames > 0 { m.format.duration = .Some((frames.to_u64() * h.samples()).to_f64() / h.sample_rate.to_f64()) }
+    w.stated_frames = frames.to_u64()
     frames > 0 && bytes > 0
 }
 

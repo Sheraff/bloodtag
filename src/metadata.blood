@@ -295,6 +295,25 @@ priv fn read_position(value: Value) -> Position {
     }
 }
 
+/// The year in a date, wherever it is: `2020-02-07`, `07-02-2020`, `7 Feb 2020` or `20200207`. Taggers write 0 when they do not
+/// know it.
+fn read_year(text: str) -> Option<i64> {
+    let data: [u8] = text
+    let at = 0u64
+    while at < data.len() {
+        let start = at
+        while at < data.len() && is_digit(data[at]) { at += 1 }
+        if at - start >= 4 {
+            for from in [start, at - 4] {
+                let year = leading_int(text[from..from + 4]) ?? 0
+                if year >= 1000 && year < 3000 { return .Some(year) }
+            }
+        }
+        at += 1
+    }
+    .None
+}
+
 priv fn nonzero(n: Option<i64>) -> Option<i64> { if n == .Some(0) { .None } else { n } }
 
 /// Combine positions from tags of different rank. The worse one only completes the better one, and only if they do not
@@ -385,17 +404,17 @@ priv fn Metadata.set_common(mut m: Metadata, rank: u64, name: str, move value: V
             m.set_position(2, rank, read_position(value), false)
             return
         },
-        "bpm" | "year" | "originalyear" | "discogs_label_id" | "discogs_release_id" | "discogs_master_release_id"
+        "year" | "originalyear" => {
+            let .Some(year) = read_year(text_of(value)) else { return }
+            value = .Int(year)
+        },
+        "bpm" | "discogs_label_id" | "discogs_release_id" | "discogs_master_release_id"
         | "discogs_artist_id" | "discogs_votes" => {
             let .Some(n) = as_int(value) else { return }
             value = .Int(n)
         },
         "date" => {
-            if value is .Text(text) {
-                let start = 0u64
-                for _ in 0..4 { if start < text.len() { start += std.bytes.utf8_step(text, start) ?? 1 } }
-                if leading_int(text[0..start]) is .Some(year) { m.store(rank, "year", .Int(year)) }
-            }
+            if read_year(text_of(value)) is .Some(year) { m.store(rank, "year", .Int(year)) }
         },
         "replaygain_track_gain" | "replaygain_track_peak" | "replaygain_album_gain" | "replaygain_album_peak" => {
             let .Some(ratio) = read_ratio(text_of(value)) else { return }

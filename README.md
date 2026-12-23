@@ -65,7 +65,9 @@ Of the 186 files in music-metadata's test suite, 124 give the same result in eve
 
 - **MP3**: with `--duration`, frames are counted if there is no Xing header. music-metadata takes a file for constant
   bitrate if its first three frames are alike, as they are in silence, and can be off by a factor of four. The bitrate does
-  not count tags and artwork, and is an average if it varies.
+  not count tags and artwork, and is an average if it varies. The duration is right even if the Xing header is of another
+  sample rate than the audio.
+- **Years** are found anywhere in a date, so `07-02-2020` is not the year 7, and 0 is taken for unknown.
 - **Tags that contradict each other**: a track number, year or artist of a better tag is not mixed with that of a worse one,
   such as an old ID3v1 tag at the end of the file.
 - **ID3v2**: tags with unsynchronization (ID3v2.2 and 2.3), UTF-16 without a byte order mark, and the names of
@@ -76,8 +78,8 @@ Of the 186 files in music-metadata's test suite, 124 give the same result in eve
   gives, and those written by Nero as well.
 - **WAV**: the bitrate of compressed audio is calculated instead of assumed, `lossless` goes by the codec, and 24-bit PCM is
   called that.
-- **Ogg**: the duration is known even if there is junk after the audio, leaves out a last page that was cut off, and the bitrate of Opus does not count artwork.
-  Speex files have tags.
+- **Ogg**: the duration is known even if there is junk after the audio, and does not count a last page that was cut off. The
+  bitrate of Opus does not count artwork. Speex files have tags.
 - **Matroska and WebM**: files that do not say how long they are, such as recordings made by browsers, have a title, and with
   `--duration` a duration. `--skip-covers` works. Damaged files give what can still be read.
 - **WMA**: the title is found in files from ffmpeg, artwork that has a description is not damaged, ratings go from 0 to 1,

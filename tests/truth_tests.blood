@@ -16,12 +16,30 @@ test "the duration of an MP3 file that starts with silence" {
     }
 }
 
+test "an MP3 file whose last frame is cut off" {
+    provide { std.sys.Host } {
+        let data = load("truth_silence_first.mp3")?
+        let whole = parse(data, "", EVERYTHING)?.format.samples ?? 0.0
+        data.truncate(data.len() - 20)
+        assert parse(data, "", EVERYTHING)?.format.samples == .Some(whole)
+    }
+}
+
+test "years in dates of all kinds" {
+    for date in ["2020", "2020-02-07", "07-02-2020", "7 Feb 2020", "2020-2-7", "20200207", "07022020", " 2020/02"] {
+        assert read_year(date) == .Some(2020)
+    }
+    for unknown in ["", "0", "0000", "0000-00-00", "4", "99", "unknown"] { assert read_year(unknown) is .None }
+    // No year is better than year 0, and does not stand in the way of a worse tag that knows it.
+    assert year(parse(with_tags([("TYER", "0")], [], 8), "x.mp3", Options {})?) == 1999
+}
+
 test "junk does not disturb the count of MP3 frames" {
     provide { std.sys.Host } {
         let clean = load("truth_silence_first.mp3")?
         let want = parse(clean, "", EVERYTHING)?.format.duration
-        // In front, with something that looks like a frame, between two frames, and at the end.
-        let junk: Vec<u8> = [0xff, 0xfb, 0x90, 0x64, 1, 2, 3, 0xff, 0xe0, 0, 0, 0]
+        // In front, with something that looks like a frame of another sample rate, between two frames, and at the end.
+        let junk: Vec<u8> = [0xff, 0xfb, 0x94, 0x64, 1, 2, 3, 0xff, 0xe0, 0, 0, 0]
         let data: Vec<u8> = []
         data.push_bytes(junk)
         let .Some(first) = frame_at(clean, 0, clean.len()) else { fail Stop.End }
