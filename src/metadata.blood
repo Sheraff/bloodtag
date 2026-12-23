@@ -54,17 +54,31 @@ pub struct Format {
 
 pub struct Chapter { pub title: str, pub sample_offset: u64 }
 
-/// A track of an MP4 file.
-pub struct Track { pub codec: str, pub audio: Option<TrackAudio> }
+/// A track of an MP4 or Matroska file.
+pub struct Track {
+    pub codec: str
+    /// 1 for video, 2 for audio, 17 for subtitles; others are in the Matroska specification.
+    pub kind: Option<u64> = .None
+    pub audio: Option<TrackAudio> = .None
+    /// Anything else, under the names music-metadata uses.
+    pub others: Vec<Field> = []
+}
 
 @derive(Copy)
-pub struct TrackAudio { pub sample_rate: f64, pub bits: i64, pub channels: i64 }
+pub struct TrackAudio {
+    pub sample_rate: Option<f64> = .None
+    /// When it differs from what is stored, as in HE-AAC.
+    pub output_sample_rate: Option<f64> = .None
+    pub bits: Option<i64> = .None
+    pub channels: Option<i64> = .None
+}
 
 @derive(Copy, Eq)
-pub enum TagKind { Ape, Vorbis, Id3v24, Id3v23, Id3v22, Riff, Itunes, Aiff, Id3v1 }
+pub enum TagKind { Matroska, Ape, Vorbis, Id3v24, Id3v23, Id3v22, Riff, Itunes, Aiff, Id3v1 }
 
 pub fn TagKind.name(k: TagKind) -> str {
     match k {
+        .Matroska => "matroska",
         .Ape => "APEv2",
         .Vorbis => "vorbis",
         .Id3v24 => "ID3v2.4",
@@ -80,6 +94,7 @@ pub fn TagKind.name(k: TagKind) -> str {
 /// When formats disagree, the lowest rank wins.
 priv fn TagKind.rank(k: TagKind) -> u64 {
     match k {
+        .Matroska => 1,
         .Ape => 2,
         .Vorbis => 3,
         .Id3v24 => 4,
@@ -119,6 +134,8 @@ pub struct Picture {
     /// What it shows, such as `Cover (front)`.
     pub role: Option<str> = .None
     pub description: Option<str> = .None
+    /// Of the file it came from.
+    pub name: Option<str> = .None
     pub size: Option<PictureSize> = .None
 }
 

@@ -64,10 +64,11 @@ fn read_mp4(mut m: Metadata, data: [u8]) {
     for track in movie.tracks {
         if track.codecs.is_empty() { continue }
         let .Some(audio) = track.codecs[0].audio else { continue }
-        if audio.channels <= 0 { continue }
-        m.format.sample_rate = .Some(audio.sample_rate)
-        m.format.bits_per_sample = .Some(std.num.max(audio.bits, 0).to_u64())
-        m.format.channels = .Some(audio.channels.to_u64())
+        let channels = audio.channels ?? 0
+        if channels <= 0 { continue }
+        m.format.sample_rate = audio.sample_rate
+        m.format.bits_per_sample = .Some(std.num.max(audio.bits ?? 0, 0).to_u64())
+        m.format.channels = .Some(channels.to_u64())
         m.format.lossless = track.lossless
         if track.scale > 0 {
             let seconds = track.duration.to_f64() / track.scale.to_f64()
@@ -189,7 +190,9 @@ priv fn read_atom(mut m: Metadata, mut movie: Movie, name: str, body: [u8]) fail
                 let codec = find_codec(format)
                 if i == 0 { movie.tracks[at].lossless = if codec is .Some(c) { .Some(c.1) } else { .None } }
                 let codec_name = if codec is .Some(c) { c.0.clone() } else { "<$format>" }
-                movie.tracks[at].codecs.push(Track { codec: codec_name, audio: read_sound(entry) })
+                let audio = read_sound(entry)
+                let kind: Option<u64> = if audio is .Some(a) { if (a.sample_rate ?? 0.0) > 0.0 { .Some(2) } else { .None } } else { .None }
+                movie.tracks[at].codecs.push(Track { codec: codec_name, kind, audio })
             }
         },
         "chap" => { while r.left() >= 4 { movie.tracks[at].chapters.push(r.u32_be()?) } },
@@ -222,9 +225,9 @@ priv fn read_sound(entry: [u8]) -> Option<TrackAudio> {
     if entry.len() < 32 || std.bytes.load_u16_be(entry, 12) > 1 { return .None }
     let rate = std.bytes.load_u16_be(entry, 28).to_f64() + std.bytes.load_u16_be(entry, 30).to_f64() / 10000.0
     .Some(TrackAudio {
-        sample_rate: rate
-        bits: std.bytes.load_i16_be(entry, 22).to_i64()
-        channels: std.bytes.load_i16_be(entry, 20).to_i64()
+        sample_rate: .Some(rate)
+        bits: .Some(std.bytes.load_i16_be(entry, 22).to_i64())
+        channels: .Some(std.bytes.load_i16_be(entry, 20).to_i64())
     })
 }
 

@@ -54,13 +54,13 @@ test "everything is as music-metadata reports it" {
         }
         for text in found { dbg(text.clone()) }
         assert found.is_empty()
-        assert files == 32
+        assert files == 34
     }
 }
 
 test "covers can be left out" {
     provide { std.sys.Host } {
-        for name in ["vbr.mp3", "aac.m4a", "picture.flac"] {
+        for name in ["vbr.mp3", "aac.m4a", "picture.flac", "cover.mka"] {
             let data = load(name)?
             assert parse(data, name, Options {})?.common.find("picture") is .Some(_)
             assert parse(data, name, Options { skip_covers: true })?.common.find("picture") is .None

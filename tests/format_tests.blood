@@ -179,6 +179,18 @@ test "DSF files without tags" {
     }
 }
 
+test "WebM files that do not say how long they are" {
+    provide { std.sys.Host } {
+        let data = load("live.webm")?
+        let quick = parse(data, "", Options {})?
+        assert quick.format.duration is .None
+        assert text(quick, "title") == "Tïtle"
+        assert quick.common.track.no == .Some(3)
+        let thorough = parse(data, "", Options { duration: true })?
+        assert ((thorough.format.duration ?? 0.0) - 0.5).abs() < 0.03
+    }
+}
+
 test "text in WAV files can be UTF-8 or Latin-1" {
     for body in [b"\xc3\xa9t\xc3\xa9".to_vec(), b"\xe9t\xe9\0".to_vec()] {
         let list: Vec<u8> = []

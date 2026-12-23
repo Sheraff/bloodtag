@@ -41,6 +41,12 @@ fn Reader.take_chunk(mut r: Reader, size: u64) -> [u8] {
 /// Go forward by `n` bytes, or to the end.
 fn Reader.skip(mut r: Reader, n: u64) { r.at += std.num.min(n, r.left()) }
 
+/// The next byte, without going past it.
+fn Reader.peek(r: Reader) -> u8 fails { Stop } {
+    if r.left() == 0 { fail Stop.End }
+    r.data[r.at]
+}
+
 /// Whether `text` comes next.
 fn Reader.sees(r: Reader, text: str) -> bool { starts_with(r.data[std.num.min(r.at, r.data.len())..r.data.len()], text) }
 

@@ -86,17 +86,21 @@ priv fn write_format(f: Format, mut w: std.json.Writer) {
     for track in f.tracks {
         w.begin_object()
         w.field_str("codecName", track.codec)
+        field_count(mut w, "type", track.kind)
         if track.audio is .Some(audio) {
-            if audio.sample_rate > 0.0 {
-                // The number for audio in Matroska files.
-                w.field_u64("type", 2)
+            if track.kind is .Some(_) {
                 w.key("audio")
                 w.begin_object()
-                field_number(mut w, "samplingFrequency", .Some(audio.sample_rate))
-                w.field_i64("bitDepth", audio.bits)
-                w.field_i64("channels", audio.channels)
+                field_number(mut w, "samplingFrequency", audio.sample_rate)
+                field_number(mut w, "outputSamplingFrequency", audio.output_sample_rate)
+                if audio.bits is .Some(n) { w.field_i64("bitDepth", n) }
+                if audio.channels is .Some(n) { w.field_i64("channels", n) }
                 w.end_object()
             }
+        }
+        for other in track.others {
+            w.key(other.key)
+            write_value(other.value, mut w)
         }
         w.end_object()
     }
@@ -179,6 +183,7 @@ priv fn write_value(value: Value, mut w: std.json.Writer) {
             w.field_str("format", p.format)
             field_text(mut w, "type", p.role)
             field_text(mut w, "description", p.description)
+            field_text(mut w, "name", p.name)
             if p.size is .Some(size) {
                 w.field_u64("width", size.width.to_u64())
                 w.field_u64("height", size.height.to_u64())

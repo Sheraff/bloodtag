@@ -128,7 +128,7 @@ priv fn Fields.rest(f: Fields) -> [u8] { f.data[std.num.min(f.at, f.data.len()).
 
 priv fn Fields.skip(mut f: Fields, n: u64) { f.at = std.num.min(f.at + n, f.data.len()) }
 
-priv fn field(key: str, move value: Value) -> Field { Field { key: key.clone(), value } }
+fn field(key: str, move value: Value) -> Field { Field { key: key.clone(), value } }
 
 priv fn read_frame(mut m: Metadata, kind: TagKind, id: str, data: [u8]) {
     let encoding: Encoding = match data[0] {

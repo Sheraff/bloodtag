@@ -1,0 +1,294 @@
+/// Matroska and WebM.
+namespace bloodtag
+
+@derive(Copy)
+priv struct Element {
+    id: u32
+    /// Where its contents are.
+    from: u64
+    to: u64
+    /// Live recordings do not say how large the parts that are still growing are.
+    sized: bool
+}
+
+/// The next element. Afterwards, `r` is at its contents.
+priv fn read_element(mut r: Reader) -> Element fails { Stop } {
+    // The number of leading zero bits tells how many bytes follow the first.
+    let first = r.peek()?
+    let id_size = first.leading_zeros().to_u64() + 1
+    if id_size > 4 { fail Stop.Invalid { reason: "damaged Matroska element" } }
+    let id = 0u32
+    for byte in r.take(id_size)? { id = (id << 8) | byte.to_u32() }
+    let lead = r.peek()?
+    let width = lead.leading_zeros().to_u64() + 1
+    if width > 8 { fail Stop.Invalid { reason: "damaged Matroska element" } }
+    let size = 0u64
+    for byte in r.take(width)? { size = (size << 8) | byte.to_u64() }
+    let limit = 1u64 << (width * 7)
+    size &= limit - 1
+    let sized = size != limit - 1
+    let to = if sized && size < r.left() { r.at + size } else { r.data.len() }
+    Element { id, from: r.at, to, sized }
+}
+
+priv fn Element.body(e: Element, data: [u8]) -> [u8] { data[e.from..e.to] }
+
+/// The elements in `data`, as far as they make sense.
+priv fn list_elements(data: [u8]) -> Vec<Element> {
+    let found: Vec<Element> = []
+    let r = Reader.new(data)
+    while r.left() > 0 {
+        let e = read_element(mut r) catch { Stop.End | Stop.Invalid { .. } => { break } }
+        r.at = e.to
+        found.push(e)
+    }
+    found
+}
+
+priv fn read_uint(data: [u8]) -> u64 {
+    let value = 0u64
+    for byte in data[0..std.num.min(8u64, data.len())] { value = (value << 8) | byte.to_u64() }
+    value
+}
+
+priv fn read_float(data: [u8]) -> Option<f64> {
+    match data.len() {
+        4 => .Some(std.f32.from_bits(std.bytes.load_u32_be(data, 0)).to_f64()),
+        8 => .Some(std.f64.from_bits(std.bytes.load_u64_be(data, 0))),
+        0 => .Some(0.0),
+        _ => .None,
+    }
+}
+
+priv fn read_text(data: [u8]) -> str { std.text.from_utf8_lossy(until_nul(data)) }
+
+/// What is known halfway.
+priv struct Segment {
+    /// Nanoseconds in a unit of time.
+    scale: u64 = 1000000
+    /// While looking for the last block: the time of the cluster, of the block, and where that ends.
+    cluster: u64 = 0
+    block: u64 = 0
+    end: u64 = 0
+    /// The number of the track that `format` is about, and whether it is meant to be played by default.
+    track: Option<(u64, bool)> = .None
+    /// Pictures come after tags, wherever they are in the file.
+    attachments: Vec<Element> = []
+}
+
+fn read_matroska(mut m: Metadata, data: [u8]) fails { Stop } {
+    let r = Reader.new(data)
+    let header = read_element(mut r)?
+    let kind = "matroska"
+    for e in list_elements(header.body(data)) { if e.id == 0x4282 { kind = read_text(e.body(header.body(data))) } }
+    m.format.container = .Some("EBML/$kind")
+    r.at = header.to
+    let found = false
+    while r.left() > 0 {
+        let e = read_element(mut r)?
+        if e.id == 0x18538067 {
+            found = true
+            read_segment(mut m, data, e)
+        }
+        r.at = e.to
+    }
+    if !found { fail Stop.End }
+}
+
+priv fn read_segment(mut m: Metadata, data: [u8], segment: Element) {
+    let s = Segment {}
+    let r = Reader { data: data[0..segment.to], at: segment.from }
+    while r.left() > 0 {
+        let e = read_element(mut r) catch { Stop.End | Stop.Invalid { .. } => {
+            m.warn("Matroska: damaged at ${r.at}")
+            break
+        } }
+        let body = e.body(data)
+        let counting = m.options.duration && m.format.duration is .None
+        // What a cluster has in it is read as if it was next to it, because it may not say where it ends.
+        if (e.id == 0x1f43b675 && (counting || !e.sized)) || (e.id == 0xa0 && counting) { continue }
+        r.at = e.to
+        match e.id {
+            0x1549a966 => read_segment_info(mut m, mut s, body),
+            0x1654ae6b => {
+                for entry in list_elements(body) { if entry.id == 0xae { read_track(mut m, mut s, entry.body(body)) } }
+            },
+            0x1254c367 => {
+                for tag in list_elements(body) { if tag.id == 0x7373 { read_tag(mut m, tag.body(body)) } }
+            },
+            0x1941a469 => { s.attachments.push(e) },
+            0xe7 => { s.cluster = std.num.min(read_uint(body), 1u64 << 48) },
+            // A block starts with the number of its track and a time relative to the cluster.
+            0xa1 | 0xa3 => {
+                if body.len() == 0 { continue }
+                let at = body[0].leading_zeros().to_u64() + 1
+                if at + 2 > body.len() { continue }
+                let time = s.cluster.to_i64() + std.bytes.load_i16_be(body, at).to_i64()
+                s.block = std.num.max(time, 0).to_u64()
+                s.end = std.num.max(s.end, s.block)
+            },
+            0x9b => { s.end = std.num.max(s.end, s.block + std.num.min(read_uint(body), 1u64 << 48)) },
+            _ => {},
+        }
+    }
+    for e in s.attachments {
+        let body = e.body(data)
+        for file in list_elements(body) { if file.id == 0x61a7 { read_attachment(mut m, file.body(body)) } }
+    }
+    if m.format.duration is .None && s.end > 0 { m.format.duration = .Some(s.end.to_f64() * s.scale.to_f64() / 1e9) }
+}
+
+priv fn read_segment_info(mut m: Metadata, mut s: Segment, body: [u8]) {
+    let duration: Option<f64> = .None
+    let title = ""
+    for e in list_elements(body) {
+        match e.id {
+            0x2ad7b1 => { if read_uint(e.body(body)) > 0 { s.scale = read_uint(e.body(body)) } },
+            0x4489 => { duration = read_float(e.body(body)) },
+            0x7ba9 => { title = read_text(e.body(body)) },
+            _ => {},
+        }
+    }
+    if duration is .Some(units) { if units.is_finite() { m.format.duration = .Some(units * s.scale.to_f64() / 1e9) } }
+    if title.len() > 0 { m.add(.Matroska, "segment:title", .Text(title)) }
+}
+
+priv fn read_track(mut m: Metadata, mut s: Segment, body: [u8]) {
+    let track = Track { codec: "" }
+    let number = 0u64
+    let by_default = true
+    for e in list_elements(body) {
+        let data = e.body(body)
+        match e.id {
+            0xd7 => { number = read_uint(data) },
+            0x83 => { track.kind = .Some(read_uint(data)) },
+            0x86 => { track.codec = short_codec(read_text(data)) },
+            0x88 => {
+                by_default = read_uint(data) == 1
+                track.others.push(field("flagDefault", .Bool(by_default)))
+            },
+            0x9c => { track.others.push(field("flagLacing", .Bool(read_uint(data) == 1))) },
+            0xb9 => { track.others.push(field("flagEnabled", .Bool(read_uint(data) == 1))) },
+            0x536e => { track.others.push(field("name", .Text(read_text(data)))) },
+            0x22b59c => { track.others.push(field("language", .Text(read_text(data)))) },
+            0x3a9697 => { track.others.push(field("codecSettings", .Text(read_text(data)))) },
+            0xe0 => { track.others.push(field("video", read_video(data))) },
+            0xe1 => { track.audio = .Some(read_track_audio(data)) },
+            _ => {},
+        }
+    }
+    if track.kind == .Some(2) {
+        // Of several, the one to play by default, or else the first.
+        let better = if s.track is .Some(best) { if by_default == best.1 { number > 0 && number < best.0 } else { by_default } } else { true }
+        if better {
+            s.track = .Some((number, by_default))
+            m.format.codec = .Some(track.codec.clone())
+            if track.audio is .Some(audio) {
+                m.format.sample_rate = audio.sample_rate
+                if audio.channels is .Some(n) { m.format.channels = .Some(n.to_u64()) }
+            }
+        }
+    }
+    m.format.tracks.push(track)
+}
+
+/// Codecs of audio start with `A_` and those of video with `V_`.
+priv fn short_codec(id: str) -> str { if id.starts_with("A_") || id.starts_with("V_") { id[2..id.len()].clone() } else { id.clone() } }
+
+priv fn read_track_audio(body: [u8]) -> TrackAudio {
+    let audio = TrackAudio {}
+    for e in list_elements(body) {
+        let data = e.body(body)
+        match e.id {
+            0xb5 => { audio.sample_rate = read_float(data) },
+            0x78b5 => { audio.output_sample_rate = read_float(data) },
+            0x9f => { audio.channels = .Some(std.num.min(read_uint(data), 65535).to_i64()) },
+            0x6264 => { audio.bits = .Some(std.num.min(read_uint(data), 65535).to_i64()) },
+            _ => {},
+        }
+    }
+    audio
+}
+
+priv fn read_video(body: [u8]) -> Value {
+    let fields: Vec<Field> = []
+    for e in list_elements(body) {
+        let number = read_uint(e.body(body)).to_i64()
+        match e.id {
+            0x9a => { fields.push(field("flagInterlaced", .Bool(number == 1))) },
+            0x53b8 => { fields.push(field("stereoMode", .Int(number))) },
+            0xb0 => { fields.push(field("pixelWidth", .Int(number))) },
+            0xba => { fields.push(field("pixelHeight", .Int(number))) },
+            0x54b0 => { fields.push(field("displayWidth", .Int(number))) },
+            0x54ba => { fields.push(field("displayHeight", .Int(number))) },
+            0x54b3 => { fields.push(field("aspectRatioType", .Int(number))) },
+            _ => {},
+        }
+    }
+    .Object(move fields)
+}
+
+/// What a tag is about, by its level.
+priv fn target_name(level: u64) -> str {
+    match level {
+        10 => "shot",
+        20 => "scene",
+        30 => "track",
+        40 => "part",
+        50 => "album",
+        60 => "edition",
+        70 => "collection",
+        other => "$other",
+    }
+}
+
+priv fn read_tag(mut m: Metadata, body: [u8]) {
+    let target = "track"
+    let parts = list_elements(body)
+    for e in parts {
+        if e.id != 0x63c0 { continue }
+        let about = e.body(body)
+        let level = 0u64
+        for part in list_elements(about) {
+            if part.id == 0x68ca { level = read_uint(part.body(about)) }
+            if part.id == 0x63ca && part.to > part.from { target = read_text(part.body(about)) }
+        }
+        if level > 0 { target = target_name(level) }
+    }
+    for e in parts {
+        if e.id != 0x67c8 { continue }
+        let tag = e.body(body)
+        let name = ""
+        let value: Value = .Null
+        for part in list_elements(tag) {
+            let data = part.body(tag)
+            match part.id {
+                0x45a3 => { name = read_text(data) },
+                0x4487 => { if data.len() > 0 { value = .Text(read_text(data)) } },
+                0x4485 => { if value is .Null { value = .Bytes(data.to_vec()) } },
+                _ => {},
+            }
+        }
+        if value is .Null { continue }
+        m.add(.Matroska, "$target:$name", move value)
+    }
+}
+
+priv fn read_attachment(mut m: Metadata, body: [u8]) {
+    if m.options.skip_covers { return }
+    let picture = Picture { format: "", data: [] }
+    let contents: [u8] = []
+    for e in list_elements(body) {
+        let data = e.body(body)
+        match e.id {
+            0x467e => { picture.description = .Some(read_text(data)) },
+            0x466e => { picture.name = .Some(read_text(data)) },
+            0x4660 => { picture.format = read_text(data) },
+            0x465c => { contents = data },
+            _ => {},
+        }
+    }
+    if !picture.format.starts_with("image/") { return }
+    picture.data = contents.to_vec()
+    m.add(.Matroska, "picture", .Picture(picture))
+}

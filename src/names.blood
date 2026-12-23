@@ -13,6 +13,7 @@ fn common_name(kind: TagKind, id: str) -> Option<str> {
         .Itunes => find_name(ITUNES, std.text.ascii_upper_str(id)),
         .Riff => find_name(RIFF, id),
         .Aiff => find_name(AIFF, id),
+        .Matroska => find_name(MATROSKA, std.text.ascii_upper_str(id)),
     }
 }
 
@@ -516,4 +517,28 @@ priv const RIFF: [(str, str); 22] = [
     ("ITCH", "technician"),
     ("IMED", "media"),
     ("IRPD", "album"),
+]
+
+/// Matroska tags, after what they are about.
+priv const MATROSKA: [(str, str); 20] = [
+    ("SEGMENT:TITLE", "title"),
+    ("ALBUM:ARTIST", "albumartist"),
+    ("ALBUM:ARTISTSORT", "albumartistsort"),
+    ("ALBUM:TITLE", "album"),
+    ("ALBUM:DATE_RECORDED", "originaldate"),
+    ("ALBUM:PART_NUMBER", "disk"),
+    ("ALBUM:TOTAL_PARTS", "totaltracks"),
+    ("TRACK:ARTIST", "artist"),
+    ("TRACK:ARTISTSORT", "artistsort"),
+    ("TRACK:TITLE", "title"),
+    ("TRACK:PART_NUMBER", "track"),
+    ("TRACK:MUSICBRAINZ_TRACKID", "musicbrainz_recordingid"),
+    ("TRACK:MUSICBRAINZ_ALBUMID", "musicbrainz_albumid"),
+    ("TRACK:MUSICBRAINZ_ARTISTID", "musicbrainz_artistid"),
+    ("TRACK:PUBLISHER", "label"),
+    ("TRACK:GENRE", "genre"),
+    ("TRACK:ENCODER", "encodedby"),
+    ("TRACK:ENCODER_OPTIONS", "encodersettings"),
+    ("EDITION:TOTAL_PARTS", "totaldiscs"),
+    ("PICTURE", "picture"),
 ]

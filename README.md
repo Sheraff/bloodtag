@@ -20,9 +20,10 @@ $ bloodtag --skip-covers song.flac
 | WAV, AIFF | RIFF INFO, Broadcast Wave, AIFF text, ID3v2 |
 | Monkey's Audio, WavPack, Musepack | APEv2 |
 | DSF, DSDIFF | ID3v2 |
+| Matroska, WebM | Matroska tags, attached pictures |
 
 All of them are mapped to the same `common` tags as in music-metadata, including ReplayGain, MusicBrainz and AcoustID
-identifiers. **Not supported**, unlike there: Matroska and WebM, and ASF (WMA). Those are refused with an error.
+identifiers. **Not supported**, unlike there: ASF (WMA), which is refused with an error.
 
 ## Command line
 
@@ -30,7 +31,7 @@ identifiers. **Not supported**, unlike there: Matroska and WebM, and ASF (WMA). 
 
 | Option | music-metadata | |
 |---|---|---|
-| `--duration` | `duration` | Read the whole file if that is what it takes to know the duration (VBR MP3 without a Xing header, and raw AAC) |
+| `--duration` | `duration` | Read the whole file if that is what it takes to know the duration (VBR MP3 without a Xing header, raw AAC, and WebM recorded by browsers) |
 | `--skip-covers` | `skipCovers` | Leave out artwork |
 | `--chapters` | `includeChapters` | Include the chapters of audiobooks |
 | `--native` | | Include `native`, the tags under the names they have in the file |
@@ -68,6 +69,8 @@ Of the 163 files in music-metadata's test suite that are in a format above, 140 
 - **MP4**: 64-bit sizes and times work.
 - **Ogg**: the duration is known even if there is junk after the audio, and the bitrate of Opus does not count artwork.
   Speex files have tags.
+- **Matroska and WebM**: files that do not say how long they are, such as recordings made by browsers, have a title, and with
+  `--duration` a duration. `--skip-covers` works.
 - **WavPack** files with more than two channels or an unusual sample rate are described correctly.
 - **Musepack**: values are not listed twice.
 - **DSF** files without tags have their properties.
