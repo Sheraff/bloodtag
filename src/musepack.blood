@@ -1,0 +1,92 @@
+/// Musepack: stream version 7, and version 8, which has nothing in common with it.
+namespace bloodtag
+
+priv const MUSEPACK_RATES: [u64; 4] = [44100, 48000, 37800, 32000]
+
+/// Read version 7 at `r`.
+fn read_musepack7(mut m: Metadata, start: Reader) fails { Stop } {
+    let r = start
+    let base = r.at + 24
+    let header = r.take(28)?
+    if (header[3] & 15) != 7 { fail Stop.Invalid { reason: "unknown version of Musepack" } }
+    let frames = std.bytes.load_u32_le(header, 4).to_u64()
+    let rate = MUSEPACK_RATES[(header[10] & 3).to_u64()].to_f64()
+    // The size of the last frame, if the encoder wrote it.
+    let ending = std.bytes.load_u32_le(header, 20)
+    let last = if (ending >> 31) == 1 { ((ending >> 20) & 0x7ff).to_u64() } else { 0 }
+    let samples = ((if frames > 0 { frames - 1 } else { 0 }) * 1152 + last).to_f64()
+    m.format.container = .Some("Musepack, SV7")
+    m.format.codec = .Some(std.text.fmt_f64_fixed(header[27].to_f64() / 100.0, 2))
+    m.format.sample_rate = .Some(rate)
+    m.format.channels = .Some(2)
+    m.format.samples = .Some(samples)
+    if samples > 0.0 { m.format.duration = .Some(samples / rate) }
+
+    // Each frame starts with its size in 20 bits. Bits go from high to low in words of 32.
+    let data = start.data
+    let at = 8u64
+    for _ in 0..frames {
+        let .Some(size) = read_bits(data, base, at, 20) else { break }
+        at += 20 + size
+    }
+    let end = base + (at + 11 + 31) / 32 * 4
+    if samples > 0.0 { m.format.bitrate = .Some((at - 8 + (read_bits(data, base, at, 11) ?? 0)).to_f64() / (samples / rate)) }
+    read_trailing_tags(mut m, data, std.num.min(end, data.len()))?
+}
+
+priv fn read_bits(data: [u8], base: u64, at: u64, count: u64) -> Option<u64> {
+    let word = base + at / 32 * 4
+    if word + 4 > data.len() { return .None }
+    let high = std.bytes.load_u32_le(data, word).to_u64()
+    let low = if word + 8 <= data.len() { std.bytes.load_u32_le(data, word + 4).to_u64() } else { 0 }
+    .Some((((high << 32) | low) >> (64 - at % 32 - count)) & ((1u64 << count) - 1))
+}
+
+/// Read version 8 at `r`: packets with a name of two letters.
+fn read_musepack8(mut m: Metadata, start: Reader) fails { Stop } {
+    let r = start
+    r.skip(4)
+    m.format.container = .Some("Musepack, SV8")
+    let audio = 0u64
+    while r.left() >= 3 {
+        let from = r.at
+        let id = latin1(r.take(2)?)
+        let size = read_varint(mut r)?
+        // The name and the size count.
+        let used = r.at - from
+        if size < used { break }
+        let body = Reader.new(r.take_most(size - used))
+        match id {
+            "SH" => {
+                // A checksum and the version.
+                body.skip(5)
+                let samples = read_varint(mut body)?.to_f64()
+                let _ = read_varint(mut body)?
+                let bits = body.u16_be()?
+                let rate = (bits >> 13).to_u64()
+                m.format.samples = .Some(samples)
+                m.format.channels = .Some(((bits >> 4) & 15).to_u64() + 1)
+                if rate < MUSEPACK_RATES.len() {
+                    m.format.sample_rate = .Some(MUSEPACK_RATES[rate].to_f64())
+                    if samples > 0.0 { m.format.duration = .Some(samples / MUSEPACK_RATES[rate].to_f64()) }
+                }
+            },
+            "AP" => { audio += body.left() },
+            "SE" => { break },
+            _ => {},
+        }
+    }
+    if m.format.duration is .Some(seconds) { m.format.bitrate = .Some((audio * 8).to_f64() / seconds) }
+    read_trailing_tags(mut m, start.data, r.at)?
+}
+
+/// Groups of seven bits, of which the last has the high bit clear.
+priv fn read_varint(mut r: Reader) -> u64 fails { Stop } {
+    let value = 0u64
+    for _ in 0..9 {
+        let byte = r.u8()?
+        value = (value << 7) | (byte & 127).to_u64()
+        if byte < 128 { return value }
+    }
+    fail Stop.Invalid { reason: "a size is too large" }
+}

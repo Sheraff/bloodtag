@@ -67,7 +67,7 @@ fn read_wave(mut m: Metadata, data: [u8]) fails { Stop } {
 }
 
 /// An ID3v2 tag in a chunk. Damage to it does not concern the rest of the file.
-priv fn read_embedded_id3(mut m: Metadata, body: [u8]) {
+fn read_embedded_id3(mut m: Metadata, body: [u8]) {
     if !starts_with(body, "ID3") { return }
     read_id3v2(mut m, mut Reader.new(body)) catch { Stop.End | Stop.Invalid { .. } => { m.warn("the ID3v2 tag is damaged") } }
 }

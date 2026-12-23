@@ -54,7 +54,7 @@ test "everything is as music-metadata reports it" {
         }
         for text in found { dbg(text.clone()) }
         assert found.is_empty()
-        assert files == 29
+        assert files == 32
     }
 }
 

@@ -42,6 +42,8 @@ pub struct Format {
     pub track_peak_level: Option<f64> = .None
     pub track_gain: Option<f64> = .None
     pub album_gain: Option<f64> = .None
+    /// The checksum of the decoded audio.
+    pub audio_md5: Option<Vec<u8>> = .None
     /// In seconds since 1970.
     pub creation_time: Option<i64> = .None
     pub modification_time: Option<i64> = .None

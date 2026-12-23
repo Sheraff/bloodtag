@@ -1,0 +1,90 @@
+/// WavPack, since version 4.
+namespace bloodtag
+
+priv const WAVPACK_RATES: [u64; 15] = [6000, 8000, 9600, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000, 192000]
+
+/// What the first block says.
+priv struct WavPack {
+    samples: Option<f64>
+    rate: u64
+    dsd: bool
+    channels: u64
+}
+
+fn read_wavpack(mut m: Metadata, data: [u8]) fails { Stop } {
+    let r = Reader.new(data)
+    let audio = 0u64
+    let info: Option<WavPack> = .None
+    while r.sees("wvpk") {
+        let start = r.at
+        let _ = r.take(32)?
+        let header = data[start..start + 32]
+        // Without the first eight bytes.
+        let size = std.bytes.load_u32_le(header, 4).to_u64()
+        if size < 24 { break }
+        if std.bytes.load_u32_le(header, 20) > 0 { audio += size }
+        let first = std.bytes.load_u32_le(header, 16) == 0
+        let body = r.take_most(size - 24)
+        if !first { continue }
+        if info is .None {
+            let flags = std.bytes.load_u32_le(header, 24)
+            let total = std.bytes.load_u32_le(header, 12)
+            let dsd = (flags >> 31) == 1
+            let rate = ((flags >> 23) & 15).to_u64()
+            let channels: u64 = if (flags & 4) != 0 { 1 } else { 2 }
+            m.format.container = .Some("WavPack")
+            m.format.codec = .Some(if dsd { "DSD" } else { "PCM" })
+            m.format.lossless = .Some((flags & 8) == 0)
+            m.format.bits_per_sample = .Some(((flags & 3).to_u64() + 1) * 8)
+            info = .Some(WavPack {
+                // All ones if it was not known when writing.
+                samples: if total == std.u32.MAX { .None } else { .Some(total.to_f64() * (if dsd { 8.0 } else { 1.0 })) }
+                rate: if rate < WAVPACK_RATES.len() { WAVPACK_RATES[rate] } else { 0 }
+                dsd
+                channels
+            })
+        }
+        if info is .Some(found) {
+            let more = WavPack { ..found }
+            read_sub_blocks(mut m, mut more, Reader.new(body))
+            info = .Some(more)
+        }
+    }
+    let .Some(found) = info else { fail Stop.End }
+    m.format.channels = .Some(found.channels)
+    m.format.samples = found.samples
+    if found.rate > 0 {
+        m.format.sample_rate = .Some(found.rate.to_f64())
+        if (found.samples ?? 0.0) > 0.0 {
+            let seconds = (found.samples ?? 0.0) / found.rate.to_f64()
+            m.format.duration = .Some(seconds)
+            m.format.bitrate = .Some((audio * 8).to_f64() / seconds)
+        }
+    }
+    read_trailing_tags(mut m, data, r.at)?
+}
+
+/// Read what is in a block next to the audio.
+priv fn read_sub_blocks(mut m: Metadata, mut w: WavPack, start: Reader) {
+    let r = start
+    while r.left() >= 2 {
+        let id = r.u8() ?? 0
+        let words = (r.u8() ?? 0).to_u64()
+        if (id & 0x80) != 0 {
+            if r.left() < 2 { return }
+            words += (r.u16_le() ?? 0).to_u64() << 8
+        }
+        let whole = r.take_most(words * 2)
+        let body = whole[0..if (id & 0x40) != 0 && whole.len() > 0 { whole.len() - 1 } else { whole.len() }]
+        if body.len() == 0 { continue }
+        match id & 0x3f {
+            // How many times the rate of the block the rate of DSD is.
+            0x0e => { if w.dsd && body[0] < 16 { w.rate = w.rate * 8 << body[0].to_u64() } },
+            0x0d => { w.channels = std.num.max(w.channels, body[0].to_u64()) },
+            0x26 => { m.format.audio_md5 = .Some(body.to_vec()) },
+            // A rate that is not in the table.
+            0x27 => { if body.len() >= 3 && !w.dsd { w.rate = std.bytes.load_u24_le(body, 0).to_u64() } },
+            _ => {},
+        }
+    }
+}

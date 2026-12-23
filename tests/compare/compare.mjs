@@ -12,8 +12,11 @@ import { parseFile } from "music-metadata"
 Buffer.prototype.toJSON = Uint8Array.prototype.toJSON = function () {
 	return Buffer.from(this).toString("base64")
 }
+BigInt.prototype.toJSON = function () {
+	return Number(this)
+}
 
-const EXTENSIONS = ".mp1 .mp2 .mp3 .m2a .aac .flac .mp4 .m4a .m4b .m4r .3gp .ogg .oga .ogv .opus .spx .wav .bwf .aif .aiff .aifc .ape".split(" ")
+const EXTENSIONS = ".mp1 .mp2 .mp3 .m2a .aac .flac .mp4 .m4a .m4b .m4r .3gp .ogg .oga .ogv .opus .spx .wav .bwf .aif .aiff .aifc .ape .wv .mpc .dsf .dff".split(" ")
 const TOLERANCE = 1e-14
 
 async function expected(path) {

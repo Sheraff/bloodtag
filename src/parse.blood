@@ -15,6 +15,12 @@ pub fn parse(data: [u8], name: str, options: Options) -> Metadata fails { Stop }
         read_monkeys_audio(mut m, data)?
     } else if is_mp4(data) {
         read_mp4(mut m, data)
+    } else if starts_with(data, "wvpk") {
+        read_wavpack(mut m, data)?
+    } else if starts_with(data, "DSD ") {
+        read_dsf(mut m, data)?
+    } else if starts_with(data, "FRM8") {
+        read_dsdiff(mut m, data)?
     } else if other_format(data) is .Some(format) {
         fail Stop.Invalid { reason: "$format is not supported" }
     } else {
@@ -32,8 +38,7 @@ priv fn is_mp4(data: [u8]) -> bool {
 /// Audio that music-metadata reads and this does not, and what might pass for MP3.
 priv fn other_format(data: [u8]) -> Option<str> {
     let marks = [
-        ("\u{1a}E\u{df}\u{a3}", "Matroska"), ("0&\u{b2}u", "ASF"), ("wvpk", "WavPack"), ("MPCK", "Musepack"), ("MP+", "Musepack"),
-        ("DSD ", "DSF"), ("FRM8", "DSDIFF"), ("\u{ff}\u{d8}\u{ff}", "JPEG"),
+        ("\u{1a}E\u{df}\u{a3}", "Matroska"), ("0&\u{b2}u", "ASF"), ("\u{ff}\u{d8}\u{ff}", "JPEG"),
     ]
     // The marks are bytes, written as the Latin-1 characters with those codes.
     let start = latin1(data[0..std.num.min(4u64, data.len())])
@@ -41,7 +46,7 @@ priv fn other_format(data: [u8]) -> Option<str> {
     .None
 }
 
-/// Read MP3, AAC or FLAC, which all can start with ID3v2 tags.
+/// Read MP3, AAC, FLAC or Musepack, which all can start with ID3v2 tags.
 priv fn read_tagged(mut m: Metadata, data: [u8], name: str) fails { Stop } {
     let r = Reader.new(data)
     let tagged = r.sees("ID3")
@@ -54,6 +59,14 @@ priv fn read_tagged(mut m: Metadata, data: [u8], name: str) fails { Stop } {
     }
     if r.sees("fLaC") {
         read_flac(mut m, r)?
+        return
+    }
+    if r.sees("MP+") {
+        read_musepack7(mut m, r)?
+        return
+    }
+    if r.sees("MPCK") {
+        read_musepack8(mut m, r)?
         return
     }
     // Anything can be found in MP3 files, so if the name says it is one, go looking for frames.

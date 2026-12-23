@@ -1,0 +1,74 @@
+/// DSF and DSDIFF: one-bit audio, as on Super Audio CDs.
+namespace bloodtag
+
+fn read_dsf(mut m: Metadata, data: [u8]) fails { Stop } {
+    let r = Reader.new(data)
+    let tags = std.bytes.load_u64_le(r.take(28)?, 20)
+    m.format.container = .Some("DSF")
+    m.format.lossless = .Some(true)
+    // The format chunk comes next.
+    let format = r.take(52)?
+    if starts_with(format, "fmt ") {
+        let channels = std.bytes.load_u32_le(format, 24).to_u64()
+        let rate = std.bytes.load_u32_le(format, 28).to_f64()
+        let bits = std.bytes.load_u32_le(format, 32).to_u64()
+        let samples = std.bytes.load_u64_le(format, 36).to_f64()
+        m.format.channels = .Some(channels)
+        m.format.sample_rate = .Some(rate)
+        m.format.bits_per_sample = .Some(bits)
+        m.format.samples = .Some(samples)
+        if rate > 0.0 { m.format.duration = .Some(samples / rate) }
+        m.format.bitrate = .Some(bits.to_f64() * rate * channels.to_f64())
+    }
+    if tags > 0 && tags < data.len() { read_embedded_id3(mut m, data[tags..data.len()]) }
+}
+
+fn read_dsdiff(mut m: Metadata, data: [u8]) fails { Stop } {
+    let r = Reader.new(data)
+    r.skip(12)
+    if !r.sees("DSD ") { fail Stop.Invalid { reason: "unknown kind of DSDIFF file" } }
+    r.skip(4)
+    m.format.container = .Some("DSDIFF/DSD")
+    m.format.lossless = .Some(true)
+    while r.left() >= 12 {
+        let id = latin1(r.take(4)?)
+        let size = r.u64_be()?
+        let body = r.take_chunk(size)
+        match id {
+            "PROP" => { if starts_with(body, "SND ") { read_dsdiff_sound(mut m, mut Reader { data: body, at: 4 })? } },
+            "ID3 " => read_embedded_id3(mut m, body),
+            "DSD " => {
+                let channels = m.format.channels ?? 0
+                let rate = m.format.sample_rate ?? 0.0
+                if channels == 0 || rate == 0.0 { continue }
+                let samples = (body.len() * 8 / channels).to_f64()
+                m.format.samples = .Some(samples)
+                m.format.duration = .Some(samples / rate)
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn read_dsdiff_sound(mut m: Metadata, mut r: Reader) fails { Stop } {
+    while r.left() >= 12 {
+        let id = latin1(r.take(4)?)
+        let size = r.u64_be()?
+        let body = Reader.new(r.take_chunk(size))
+        match id {
+            "FS  " => { m.format.sample_rate = .Some(body.u32_be()?.to_f64()) },
+            "CHNL" => { m.format.channels = .Some(body.u16_be()?.to_u64()) },
+            "CMPR" => {
+                let code = trim(latin1(body.take(4)?))
+                let length = body.u8()?.to_u64()
+                let name = latin1(body.take(length)?)
+                if code == "DSD" { m.format.bits_per_sample = .Some(1) }
+                m.format.codec = .Some("$code ($name)")
+            },
+            _ => {},
+        }
+    }
+    if m.format.bits_per_sample == .Some(1) {
+        m.format.bitrate = .Some((m.format.sample_rate ?? 0.0) * (m.format.channels ?? 0).to_f64())
+    }
+}

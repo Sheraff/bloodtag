@@ -115,6 +115,7 @@ priv fn write_format(f: Format, mut w: std.json.Writer) {
     field_number(mut w, "trackPeakLevel", f.track_peak_level)
     field_number(mut w, "trackGain", f.track_gain)
     field_number(mut w, "albumGain", f.album_gain)
+    if f.audio_md5 is .Some(sum) { w.field_str("audioMD5", std.enc.base64_str(sum, .Standard)) }
     field_time(mut w, "creationTime", f.creation_time)
     field_time(mut w, "modificationTime", f.modification_time)
     if f.chapters is .Some(chapters) {

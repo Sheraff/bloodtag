@@ -149,6 +149,36 @@ test "MP4 files with 64-bit sizes and times" {
     assert m.format.sample_rate == .Some(44100.0)
 }
 
+test "Musepack" {
+    provide { std.sys.Host } {
+        let old = parse(load("upstream_sv7.mpc")?, "", Options {})?
+        assert old.format.container == .Some("Musepack, SV7")
+        assert old.format.codec == .Some("1.15")
+        assert old.format.samples == .Some(11940.0)
+        assert old.format.bitrate == .Some(269648.96984924626)
+        assert text(old, "title") == "God Inside"
+        // Once, although music-metadata finds two.
+        if old.common.find("comment") is .Some(comments) { assert comments.values.len() == 1 }
+        let new = parse(load("upstream_sv8.mpc")?, "", Options {})?
+        assert new.format.container == .Some("Musepack, SV8")
+        assert new.format.sample_rate == .Some(48000.0)
+        assert new.format.duration == .Some(0.5)
+        assert new.format.bitrate == .Some(32368.0)
+        assert new.common.track == (Position { no: .Some(5), of: .Some(32) })
+    }
+}
+
+test "DSF files without tags" {
+    provide { std.sys.Host } {
+        let data = load("tagged.dsf")?
+        for i in 20..28 { data[i] = 0 }
+        let m = parse(data, "", Options {})?
+        assert m.format.tag_kinds.is_empty()
+        assert m.format.sample_rate == .Some(2822400.0)
+        assert m.format.bitrate == .Some(5644800.0)
+    }
+}
+
 test "text in WAV files can be UTF-8 or Latin-1" {
     for body in [b"\xc3\xa9t\xc3\xa9".to_vec(), b"\xe9t\xe9\0".to_vec()] {
         let list: Vec<u8> = []

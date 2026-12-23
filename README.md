@@ -18,11 +18,11 @@ $ bloodtag --skip-covers song.flac
 | MP4, M4A, M4B | iTunes items, chapters |
 | Ogg: Vorbis, Opus, Speex | Vorbis comments, pictures |
 | WAV, AIFF | RIFF INFO, Broadcast Wave, AIFF text, ID3v2 |
-| Monkey's Audio | APEv2 |
+| Monkey's Audio, WavPack, Musepack | APEv2 |
+| DSF, DSDIFF | ID3v2 |
 
 All of them are mapped to the same `common` tags as in music-metadata, including ReplayGain, MusicBrainz and AcoustID
-identifiers. **Not supported**, unlike there: Matroska and WebM, ASF (WMA), WavPack, Musepack, DSF and DSDIFF. Those are
-refused with an error.
+identifiers. **Not supported**, unlike there: Matroska and WebM, and ASF (WMA). Those are refused with an error.
 
 ## Command line
 
@@ -68,6 +68,9 @@ Of the 163 files in music-metadata's test suite that are in a format above, 140 
 - **MP4**: 64-bit sizes and times work.
 - **Ogg**: the duration is known even if there is junk after the audio, and the bitrate of Opus does not count artwork.
   Speex files have tags.
+- **WavPack** files with more than two channels or an unusual sample rate are described correctly.
+- **Musepack**: values are not listed twice.
+- **DSF** files without tags have their properties.
 - **MP1** files are recognized.
 - `codecProfile` is `VBR` instead of `VNaN` if the quality is not stated.
 
