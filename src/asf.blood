@@ -1,0 +1,158 @@
+/// ASF, better known as WMA and WMV.
+namespace bloodtag
+
+/// What objects are is told by 16 bytes. These are the first eight, which differ between all that matter.
+priv const FILE_PROPERTIES: u64 = 0xa1dcab8c47a9cf11
+priv const STREAM_PROPERTIES: u64 = 0x9107dcb7b7a9cf11
+priv const HEADER_EXTENSION: u64 = 0xb503bf5f2ea9cf11
+priv const CODEC_LIST: u64 = 0x4052d1861d31d011
+priv const CONTENT_DESCRIPTION: u64 = 0x3326b2758e66cf11
+priv const EXTENDED_CONTENT_DESCRIPTION: u64 = 0x40a4d0d207e3d211
+priv const METADATA: u64 = 0xeacbf8c5af5b7748
+priv const METADATA_LIBRARY: u64 = 0x941c23449894d149
+
+const ASF_HEADER: u64 = 0x3026b2758e66cf11
+
+fn read_asf(mut m: Metadata, data: [u8]) fails { Stop } {
+    let r = Reader.new(data)
+    let _ = r.take(16)?
+    let size = std.bytes.load_u64_le(r.take(8)?, 0)
+    // The number of objects.
+    r.skip(6)
+    m.format.container = .Some("ASF")
+    read_objects(mut m, r.data[r.at..r.at + std.num.min(if size > 30 { size - 30 } else { 0 }, r.left())], 0)
+}
+
+priv fn read_objects(mut m: Metadata, data: [u8], depth: u64) {
+    let r = Reader.new(data)
+    while r.left() >= 24 {
+        let id = std.bytes.load_u64_be(data, r.at)
+        let size = std.bytes.load_u64_le(data, r.at + 16)
+        r.skip(24)
+        if size < 24 { return }
+        let body = r.take_most(size - 24)
+        if id == HEADER_EXTENSION {
+            if depth == 0 && body.len() > 22 { read_objects(mut m, body[22..body.len()], 1) }
+            continue
+        }
+        read_object(mut m, id, body) catch { Stop.End | Stop.Invalid { .. } => { m.warn("ASF: an object is damaged") } }
+    }
+}
+
+priv fn read_object(mut m: Metadata, id: u64, body: [u8]) fails { Stop } {
+    let r = Reader.new(body)
+    match id {
+        FILE_PROPERTIES => {
+            let fields = r.take(80)?
+            // In units of 100 nanoseconds, with some milliseconds to fill buffers.
+            let length = (std.bytes.load_u64_le(fields, 40) / 1000).to_f64() / 10000.0
+            m.format.duration = .Some(std.f64.max(length - std.bytes.load_u64_le(fields, 56).to_f64() / 1000.0, 0.0))
+            m.format.bitrate = .Some(std.bytes.load_u32_le(fields, 76).to_f64())
+        },
+        STREAM_PROPERTIES => {
+            let kind = match std.bytes.load_u32_be(r.take(16)?, 0) {
+                0x409e69f8 => "audio",
+                0xc0ef19bc => "video",
+                0xc0cfda59 => "command",
+                0xe07d9035 => "degradable-jpeg",
+                0x2c22bd91 => "file-transfer",
+                0xe265fb3a => "binary",
+                _ => "unknown",
+            }
+            m.format.container = .Some("ASF/$kind")
+        },
+        CODEC_LIST => {
+            r.skip(16)
+            let names: Vec<str> = []
+            for _ in 0..r.u32_le()? {
+                let kind = r.u16_le()?
+                let name = read_wide(mut r, 2)?
+                // A description and what the codec needs to know.
+                let _ = read_wide(mut r, 2)?
+                let size = r.u16_le()?.to_u64()
+                let _ = r.take(size)?
+                if kind == 2 { names.push(name.clone()) }
+                m.format.tracks.push(Track { codec: name, kind: .Some(if kind == 1 { 1 } else { 2 }) })
+            }
+            if names.len() > 0 { m.format.codec = .Some(std.text.join(names, "/")) }
+        },
+        CONTENT_DESCRIPTION => {
+            let sizes = r.take(10)?
+            let names = ["Title", "Author", "Copyright", "Description", "Rating"]
+            let at = 10u64
+            for i in 0..5 {
+                let end = at + std.bytes.load_u16_le(sizes, i * 2).to_u64()
+                if end > body.len() { fail Stop.End }
+                if end > at { m.add(.Asf, names[i], .Text(wide_text(body[at..end]))) }
+                at = end
+            }
+        },
+        EXTENDED_CONTENT_DESCRIPTION => {
+            for _ in 0..r.u16_le()? {
+                let name = read_wide(mut r, 1)?
+                let kind = r.u16_le()?
+                let size = r.u16_le()?.to_u64()
+                add_attribute(mut m, name, kind, r.take(size)?)
+            }
+        },
+        METADATA | METADATA_LIBRARY => {
+            for _ in 0..r.u16_le()? {
+                // Which language and stream it is about.
+                let _ = r.take(4)?
+                let name_size = r.u16_le()?.to_u64()
+                let kind = r.u16_le()?
+                let size = r.u32_le()?.to_u64()
+                let name = wide_text(r.take(name_size)?)
+                add_attribute(mut m, name, kind, r.take(size)?)
+            }
+        },
+        _ => {},
+    }
+}
+
+priv fn wide_text(data: [u8]) -> str { std.text.trim_matches(decode(data, .Utf16), "\u{0}") }
+
+/// Text after its size, which is in units of `width` bytes.
+priv fn read_wide(mut r: Reader, width: u64) -> str fails { Stop } {
+    let size = r.u16_le()?.to_u64() * width
+    wide_text(r.take(size)?)
+}
+
+priv fn add_attribute(mut m: Metadata, name: str, kind: u16, data: [u8]) {
+    if name == "WM/Picture" {
+        if m.options.skip_covers || data.len() < 5 { return }
+        // What it shows, the size of the data, the MIME type and a description.
+        let rest = data[5..data.len()]
+        let middle = std.num.min(find_nul(rest, 0, .Utf16) + 2, rest.len())
+        let end = std.num.min(find_nul(rest, middle, .Utf16) + 2, rest.len())
+        m.add(.Asf, name, .Picture(Picture {
+            format: wide_text(rest[0..middle])
+            role: picture_role(data[0].to_u64())
+            description: .Some(wide_text(rest[middle..end]))
+            data: rest[end..rest.len()].to_vec()
+        }))
+        return
+    }
+    let number = 0u64
+    for i in 0..std.num.min(8u64, data.len()) { number |= data[i].to_u64() << (i * 8) }
+    let value: Value = match kind {
+        0 => .Text(wide_text(data)),
+        2 => .Bool(number == 1),
+        3 | 4 | 5 => if number >> 63 == 0 { .Int(number.to_i64()) } else { .Number(number.to_f64()) },
+        // Bytes, or the 16 that identify something.
+        _ => .Bytes(data.to_vec()),
+    }
+    m.add(.Asf, name, move value)
+}
+
+/// Windows Media Player gives one to five stars as 1, 25, 50, 75 and 99, and zero for none.
+fn adapt_asf(name: str, move value: Value) -> Value {
+    if name != "WM/SharedUserRating" { return move value }
+    let stars = match value {
+        .Int(n) => n,
+        .Text(text) => leading_int(text) ?? 0,
+        _ => 0,
+    }
+    if stars < 1 || stars > 99 { return .Null }
+    .Object([Field { key: "rating", value: .Number((stars - 1).to_f64() / 98.0) }])
+}

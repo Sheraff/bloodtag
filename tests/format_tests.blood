@@ -191,6 +191,61 @@ test "WebM files that do not say how long they are" {
     }
 }
 
+/// An attribute of an ASF file, with its name and value in UTF-16.
+priv fn wide(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in std.bytes.of_str(text) { out.push_u16_le(c.to_u16()) }
+    out.push_u16_le(0)
+    out
+}
+
+test "artwork, ratings and flags in WMA files" {
+    let picture: Vec<u8> = [3, 4, 0, 0, 0]
+    picture.push_bytes(wide("image/png"))
+    picture.push_bytes(wide("The front"))
+    picture.push_bytes(b"data")
+    let attributes: [(str, u16, Vec<u8>)] = [
+        ("WM/Picture", 1, picture), ("WM/IsCompilation", 2, [1, 0, 0, 0]), ("WM/SharedUserRating", 3, [99, 0, 0, 0]),
+    ]
+    let body: Vec<u8> = []
+    body.push_u16_le(3)
+    for (name, kind, value) in attributes {
+        let label = wide(name)
+        body.push_u16_le(label.len().to_u16())
+        body.push_bytes(label)
+        body.push_u16_le(kind)
+        body.push_u16_le(value.len().to_u16())
+        body.push_bytes(value)
+    }
+    let data: Vec<u8> = []
+    // Only the first half of what identifies objects is looked at.
+    data.push_u64_be(ASF_HEADER)
+    data.push_u64_be(0)
+    data.push_u64_le(30 + 24 + body.len())
+    data.push_bytes([1, 0, 0, 0, 1, 2])
+    data.push_u64_be(0x40a4d0d207e3d211)
+    data.push_u64_be(0)
+    data.push_u64_le(24 + body.len())
+    data.push_bytes(body)
+    let w = std.json.Writer.new()
+    parse(data, "", Options {})?.to_json(mut w)
+    let json = w.finish()
+    assert json.contains("\"description\":\"The front\"")
+    assert json.contains("\"data\":\"ZGF0YQ==\"")
+    assert json.contains("\"compilation\":true")
+    assert json.contains("\"rating\":[{\"rating\":1}]")
+}
+
+test "WMA files from ffmpeg, which have an empty extension header" {
+    provide { std.sys.Host } {
+        let m = parse(load("ffmpeg.wma")?, "", Options {})?
+        assert m.format.container == .Some("ASF/audio")
+        assert text(m, "title") == "Tïtle"
+        assert text(m, "albumartist") == "Various"
+        assert m.common.track.no == .Some(3)
+    }
+}
+
 test "text in WAV files can be UTF-8 or Latin-1" {
     for body in [b"\xc3\xa9t\xc3\xa9".to_vec(), b"\xe9t\xe9\0".to_vec()] {
         let list: Vec<u8> = []
@@ -208,7 +263,7 @@ test "text in WAV files can be UTF-8 or Latin-1" {
 
 test "what is not audio is refused" {
     let jpeg: Vec<u8> = [0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46]
-    let webm: Vec<u8> = [0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]
+    let webm: Vec<u8> = [0x1a, 0x45, 0xdf, 0xa3, 0x80, 0, 0, 0]
     for data in [jpeg, webm, b"Just some text, but long enough to look at.".to_vec(), []] {
         for name in ["", "song.mp3", "cover.jpg"] {
             let refused = try { let _ = parse(data, name, Options {})?; false } catch { _ => true }

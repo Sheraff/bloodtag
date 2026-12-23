@@ -21,9 +21,10 @@ $ bloodtag --skip-covers song.flac
 | Monkey's Audio, WavPack, Musepack | APEv2 |
 | DSF, DSDIFF | ID3v2 |
 | Matroska, WebM | Matroska tags, attached pictures |
+| WMA, WMV (ASF) | ASF attributes, pictures |
 
-All of them are mapped to the same `common` tags as in music-metadata, including ReplayGain, MusicBrainz and AcoustID
-identifiers. **Not supported**, unlike there: ASF (WMA), which is refused with an error.
+These are all the formats music-metadata reads. Tags are mapped to `common` ones by the same tables, which include
+ReplayGain, MusicBrainz and AcoustID identifiers.
 
 ## Command line
 
@@ -59,8 +60,8 @@ export async function parseFile(path, { duration = false, skipCovers = false } =
 
 ## Differences from music-metadata
 
-Of the 163 files in music-metadata's test suite that are in a format above, 140 give the same result in every field of
-`format`, `common` and `native`. In the others, bloodtag does better:
+Of the 186 files in music-metadata's test suite, 154 give the same result in every field of `format`, `common` and
+`native`. In the others, bloodtag does better:
 
 - **ID3v2**: tags with unsynchronization (ID3v2.2 and 2.3), UTF-16 without a byte order mark, and the names of
   encapsulated objects (`GEOB`) are read correctly. URLs do not end in NULs.
@@ -70,7 +71,9 @@ Of the 163 files in music-metadata's test suite that are in a format above, 140 
 - **Ogg**: the duration is known even if there is junk after the audio, and the bitrate of Opus does not count artwork.
   Speex files have tags.
 - **Matroska and WebM**: files that do not say how long they are, such as recordings made by browsers, have a title, and with
-  `--duration` a duration. `--skip-covers` works.
+  `--duration` a duration. `--skip-covers` works. Damaged files give what can still be read.
+- **WMA**: the title is found in files from ffmpeg, artwork that has a description is not damaged, ratings go from 0 to 1,
+  and `compilation` is right.
 - **WavPack** files with more than two channels or an unusual sample rate are described correctly.
 - **Musepack**: values are not listed twice.
 - **DSF** files without tags have their properties.
@@ -81,13 +84,13 @@ Also, the format is recognized by the contents of a file, not by its name, and `
 
 ## Speed
 
-Time per file for 157 of those files (0.1 KB to 8 MB) with `duration: true`, on a Ryzen 9 9955HX:
+Time per file for 179 of those files (0.1 KB to 8 MB) with `duration: true`, on a Ryzen 9 9955HX:
 
 | | |
 |---|---|
-| music-metadata, warmed up | 6.5 ms |
-| Bloodtag, a new process for each file | 1.9 ms |
-| Bloodtag, one process for all | 0.14 ms |
+| music-metadata, warmed up | 4.5 ms |
+| Bloodtag, a new process for each file | 1.6 ms |
+| Bloodtag, one process for all | 0.10 ms |
 
 Files are mapped into memory, so only the parts that are looked at are read.
 
@@ -102,7 +105,7 @@ blood build -o bloodtag
 
 ## Tests
 
-`blood test` checks 29 small files against what music-metadata says about them, the differences above, and that damaged
+`blood test` checks 35 small files against what music-metadata says about them, the differences above, and that damaged
 files do no harm. To compare with music-metadata itself, on its own samples or on your music:
 
 ```sh

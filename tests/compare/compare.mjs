@@ -16,7 +16,7 @@ BigInt.prototype.toJSON = function () {
 	return Number(this)
 }
 
-const EXTENSIONS = ".mp1 .mp2 .mp3 .m2a .aac .flac .mp4 .m4a .m4b .m4r .3gp .ogg .oga .ogv .opus .spx .wav .bwf .aif .aiff .aifc .ape .wv .mpc .dsf .dff .mka .mkv .webm .weba".split(" ")
+const EXTENSIONS = ".mp1 .mp2 .mp3 .m2a .aac .flac .mp4 .m4a .m4b .m4r .3gp .ogg .oga .ogv .opus .spx .wav .bwf .aif .aiff .aifc .ape .wv .mpc .dsf .dff .mka .mkv .webm .weba .wma .wmv .asf".split(" ")
 const TOLERANCE = 1e-14
 
 async function expected(path) {

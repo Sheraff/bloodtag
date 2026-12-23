@@ -74,7 +74,7 @@ pub struct TrackAudio {
 }
 
 @derive(Copy, Eq)
-pub enum TagKind { Matroska, Ape, Vorbis, Id3v24, Id3v23, Id3v22, Riff, Itunes, Aiff, Id3v1 }
+pub enum TagKind { Matroska, Ape, Vorbis, Id3v24, Id3v23, Id3v22, Riff, Asf, Itunes, Aiff, Id3v1 }
 
 pub fn TagKind.name(k: TagKind) -> str {
     match k {
@@ -85,6 +85,7 @@ pub fn TagKind.name(k: TagKind) -> str {
         .Id3v23 => "ID3v2.3",
         .Id3v22 => "ID3v2.2",
         .Riff => "exif",
+        .Asf => "asf",
         .Itunes => "iTunes",
         .Aiff => "AIFF",
         .Id3v1 => "ID3v1",
@@ -101,6 +102,7 @@ priv fn TagKind.rank(k: TagKind) -> u64 {
         .Id3v23 => 5,
         .Id3v22 => 6,
         .Riff => 7,
+        .Asf => 8,
         .Itunes => 9,
         .Aiff => 10,
         .Id3v1 => 11,
@@ -214,6 +216,7 @@ fn Metadata.add(mut m: Metadata, kind: TagKind, id: str, move original: Value) {
                 name = "RATING"
             }
         },
+        .Asf => { value = adapt_asf(name, move value) },
         _ => {},
     }
     if value is .Null { return }
@@ -363,6 +366,7 @@ priv fn Metadata.set_common(mut m: Metadata, rank: u64, name: str, move value: V
             let yes = match value {
                 .Text(text) => text == "1",
                 .Int(n) => n == 1,
+                .Bool(yes) => yes,
                 _ => false,
             }
             value = .Bool(yes)
