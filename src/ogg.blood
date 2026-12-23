@@ -40,24 +40,32 @@ priv struct Head {
 
 priv fn read_head(data: [u8], serial: u32) -> Head {
     let head = Head {}
+    // Where the parts of the comments are. Artwork makes them large, so find them all before copying any.
+    let parts: Vec<(u64, u64)> = []
     let packets = 0u64
     let at = 0u64
-    while read_page(data, at) is .Some(page) {
+    while packets < 2 {
+        let .Some(page) = read_page(data, at) else { break }
         if page.end > data.len() { break }
         at = page.end
         if page.serial != serial { continue }
         let from = page.body
+        let to = from
         for length in page.segments {
-            let part = data[from..from + length.to_u64()]
-            from += length.to_u64()
-            if packets == 0 { head.first.push_bytes(part) } else { head.comments.push_bytes(part) }
-            if length < 255 { packets += 1 }
-            if packets == 2 {
-                head.end = at
-                return head
-            }
+            to += length.to_u64()
+            // A packet ends with a segment that is not full.
+            if length == 255 { continue }
+            if packets == 0 { head.first.push_bytes(data[from..to]) } else { parts.push((from, to)) }
+            from = to
+            packets += 1
+            if packets == 2 { break }
         }
+        if from < to { if packets == 0 { head.first.push_bytes(data[from..to]) } else { parts.push((from, to)) } }
     }
+    let size = 0u64
+    for part in parts { size += part.1 - part.0 }
+    head.comments = Vec.with_capacity<u8>(size)
+    for part in parts { head.comments.push_bytes(data[part.0..part.1]) }
     head.end = std.num.min(at, data.len())
     head
 }

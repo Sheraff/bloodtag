@@ -20,26 +20,28 @@ fn read_asf(mut m: Metadata, data: [u8]) fails { Stop } {
     // The number of objects.
     r.skip(6)
     m.format.container = .Some("ASF")
-    read_objects(mut m, r.data[r.at..r.at + std.num.min(if size > 30 { size - 30 } else { 0 }, r.left())], 0)
+    read_objects(mut m, r.at, r.data[r.at..r.at + std.num.min(if size > 30 { size - 30 } else { 0 }, r.left())], 0)
 }
 
-priv fn read_objects(mut m: Metadata, data: [u8], depth: u64) {
+/// Read the objects in `data`, which is at `place` in the file.
+priv fn read_objects(mut m: Metadata, place: u64, data: [u8], depth: u64) {
     let r = Reader.new(data)
     while r.left() >= 24 {
         let id = std.bytes.load_u64_be(data, r.at)
         let size = std.bytes.load_u64_le(data, r.at + 16)
         r.skip(24)
         if size < 24 { return }
+        let at = place + r.at
         let body = r.take_most(size - 24)
         if id == HEADER_EXTENSION {
-            if depth == 0 && body.len() > 22 { read_objects(mut m, body[22..body.len()], 1) }
+            if depth == 0 && body.len() > 22 { read_objects(mut m, at + 22, body[22..body.len()], 1) }
             continue
         }
-        read_object(mut m, id, body) catch { Stop.End | Stop.Invalid { .. } => { m.warn("ASF: an object is damaged") } }
+        read_object(mut m, id, body, at) catch { Stop.End | Stop.Invalid { .. } => { m.warn("ASF: an object is damaged") } }
     }
 }
 
-priv fn read_object(mut m: Metadata, id: u64, body: [u8]) fails { Stop } {
+priv fn read_object(mut m: Metadata, id: u64, body: [u8], place: u64) fails { Stop } {
     let r = Reader.new(body)
     match id {
         FILE_PROPERTIES => {
@@ -92,7 +94,8 @@ priv fn read_object(mut m: Metadata, id: u64, body: [u8]) fails { Stop } {
                 let name = read_wide(mut r, 1)?
                 let kind = r.u16_le()?
                 let size = r.u16_le()?.to_u64()
-                add_attribute(mut m, name, kind, r.take(size)?)
+                let at = place + r.at
+                add_attribute(mut m, name, kind, r.take(size)?, at)
             }
         },
         METADATA | METADATA_LIBRARY => {
@@ -103,7 +106,8 @@ priv fn read_object(mut m: Metadata, id: u64, body: [u8]) fails { Stop } {
                 let kind = r.u16_le()?
                 let size = r.u32_le()?.to_u64()
                 let name = wide_text(r.take(name_size)?)
-                add_attribute(mut m, name, kind, r.take(size)?)
+                let at = place + r.at
+                add_attribute(mut m, name, kind, r.take(size)?, at)
             }
         },
         _ => {},
@@ -118,19 +122,16 @@ priv fn read_wide(mut r: Reader, width: u64) -> str fails { Stop } {
     wide_text(r.take(size)?)
 }
 
-priv fn add_attribute(mut m: Metadata, name: str, kind: u16, data: [u8]) {
+priv fn add_attribute(mut m: Metadata, name: str, kind: u16, data: [u8], place: u64) {
     if name == "WM/Picture" {
         if m.options.skip_covers || data.len() < 5 { return }
         // What it shows, the size of the data, the MIME type and a description.
         let rest = data[5..data.len()]
         let middle = std.num.min(find_nul(rest, 0, .Utf16) + 2, rest.len())
         let end = std.num.min(find_nul(rest, middle, .Utf16) + 2, rest.len())
-        m.add(.Asf, name, .Picture(Picture {
-            format: wide_text(rest[0..middle])
-            role: picture_role(data[0].to_u64())
-            description: .Some(wide_text(rest[middle..end]))
-            data: rest[end..rest.len()].to_vec()
-        }))
+        let picture = Picture.new(wide_text(rest[0..middle]), rest[end..rest.len()], .Some(place + 5 + end))
+        let role = picture_role(data[0].to_u64())
+        m.add(.Asf, name, .Picture(Picture { role, description: .Some(wide_text(rest[middle..end])), ..picture }))
         return
     }
     let number = 0u64

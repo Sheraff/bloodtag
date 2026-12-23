@@ -88,11 +88,14 @@ Time per file for 179 of those files (0.1 KB to 8 MB) with `duration: true`, on 
 
 | | |
 |---|---|
-| music-metadata, warmed up | 4.5 ms |
-| Bloodtag, a new process for each file | 1.6 ms |
-| Bloodtag, one process for all | 0.10 ms |
+| music-metadata, warmed up | 5.1 ms |
+| Bloodtag, a new process for each file | 1.8 ms |
+| Bloodtag, one process for all | 0.09 ms |
 
-Files are mapped into memory, so only the parts that are looked at are read.
+Files are mapped into memory, so only the parts that are looked at are read. Artwork is not copied: it is encoded from
+the file to the output 24 KB at a time, so that a file with a cover of 10 MB takes 35 KB of heap. Exceptions are Ogg,
+which stores artwork as text in pieces, and ID3v2 tags with unsynchronization. The process takes about 2 MB in all, plus the
+pages of the file that were read, which belong to the system's cache.
 
 ## Build
 
@@ -105,7 +108,7 @@ blood build -o bloodtag
 
 ## Tests
 
-`blood test` checks 35 small files against what music-metadata says about them, the differences above, and that damaged
+`blood test` checks 36 small files against what music-metadata says about them, the differences above, and that damaged
 files do no harm. To compare with music-metadata itself, on its own samples or on your music:
 
 ```sh
@@ -120,6 +123,7 @@ node compare.mjs ../../bloodtag /tmp/music-metadata/test/samples
 let m = bloodtag.parse(data, "song.mp3", bloodtag.Options { duration: true })?
 let title = m.common.text("title") ?? "Untitled"
 let seconds = m.format.duration ?? 0.0
+let json = m.to_json(data)
 ```
 
 [MIT](LICENSE.md), like music-metadata, from which the tables of tag names and the files `tests/data/upstream_*` come.

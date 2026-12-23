@@ -30,6 +30,7 @@ fn read_wave(mut m: Metadata, data: [u8]) fails { Stop } {
     while r.left() >= 8 {
         let id = latin1(r.take(4)?)
         let size = r.u32_le()?.to_u64()
+        let from = r.at
         if size > r.left() { m.warn("WAVE: chunk $id is cut off") }
         let body = r.take_chunk(size)
         match id {
@@ -59,17 +60,18 @@ fn read_wave(mut m: Metadata, data: [u8]) fails { Stop } {
                 if m.format.codec == .Some("ADPCM") { m.format.bitrate = .Some(352000.0) }
             },
             "LIST" => { if starts_with(body, "INFO") { read_info(mut m, mut Reader { data: body, at: 4 }) } },
-            "id3 " | "ID3 " => read_embedded_id3(mut m, body),
+            "id3 " | "ID3 " => read_embedded_id3(mut m, data, from, from + body.len()),
             "bext" => { if body.len() >= 420 { read_broadcast(mut m, body) } },
             _ => {},
         }
     }
 }
 
-/// An ID3v2 tag in a chunk. Damage to it does not concern the rest of the file.
-fn read_embedded_id3(mut m: Metadata, body: [u8]) {
-    if !starts_with(body, "ID3") { return }
-    read_id3v2(mut m, mut Reader.new(body)) catch { Stop.End | Stop.Invalid { .. } => { m.warn("the ID3v2 tag is damaged") } }
+/// An ID3v2 tag from `from` until `to` in a file. Damage to it does not concern the rest.
+fn read_embedded_id3(mut m: Metadata, file: [u8], from: u64, to: u64) {
+    let r = Reader { data: file[0..to], at: from }
+    if !r.sees("ID3") { return }
+    read_id3v2(mut m, mut r) catch { Stop.End | Stop.Invalid { .. } => { m.warn("the ID3v2 tag is damaged") } }
 }
 
 priv fn read_info(mut m: Metadata, mut r: Reader) {
@@ -120,6 +122,7 @@ fn read_aiff(mut m: Metadata, data: [u8]) fails { Stop } {
     while r.left() >= 8 {
         let id = latin1(r.take(4)?)
         let size = r.u32_be()?.to_u64()
+        let from = r.at
         let body = r.take_chunk(size)
         match id {
             "COMM" => {
@@ -136,7 +139,7 @@ fn read_aiff(mut m: Metadata, data: [u8]) fails { Stop } {
             "SSND" => {
                 if (m.format.duration ?? 0.0) > 0.0 { m.format.bitrate = .Some(8.0 * size.to_f64() / (m.format.duration ?? 1.0)) }
             },
-            "ID3 " => read_embedded_id3(mut m, body),
+            "ID3 " => read_embedded_id3(mut m, data, from, from + body.len()),
             "NAME" | "AUTH" | "(c) " | "ANNO" => {
                 for part in std.text.split(guess_text(body), "\u{0}") {
                     let text = trim(part)

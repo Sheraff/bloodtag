@@ -89,6 +89,33 @@ test "ID3v2.3 tags with NULs stuffed after each 0xff" {
     assert text(parse(stuffed, "", Options {})?, "title") == "A"
 }
 
+/// The bytes of the first picture.
+priv fn cover(m: Metadata, file: [u8]) -> Vec<u8> {
+    if m.common.find("picture") is .Some(tag) {
+        if tag.values[0] is .Picture(p) { return p.contents.bytes(file).to_vec() }
+    }
+    []
+}
+
+test "artwork stays in the file, unless NULs are stuffed into it" {
+    // No encoding, a MIME type, the front, no description, and data with a 0xff in it.
+    let body: Vec<u8> = b"\0image/png\0\x03\0ab\xffcd".to_vec()
+    let whole = id3(3, 0, [("APIC", body)])
+    let plain = parse(whole, "", Options {})?
+    assert cover(plain, whole) == b"ab\xffcd".to_vec()
+    if plain.common.find("picture") is .Some(tag) {
+        if tag.values[0] is .Picture(p) { assert p.contents is .InFile { .. } }
+    }
+    let stuffed: Vec<u8> = []
+    let end = whole.len() - 2
+    stuffed.push_bytes(whole[0..end])
+    stuffed.push_byte(0)
+    stuffed.push_bytes(whole[end..whole.len()])
+    stuffed[5] = 0x80
+    stuffed[9] += 1
+    assert cover(parse(stuffed, "", Options {})?, stuffed) == b"ab\xffcd".to_vec()
+}
+
 test "ID3v1 has a track number only if there is room for one" {
     let tag = std.bytes.Bytes.zeroed(128)
     tag.copy_from_str(0, "TAGTitle", 0, 8)
@@ -227,9 +254,7 @@ test "artwork, ratings and flags in WMA files" {
     data.push_u64_be(0)
     data.push_u64_le(24 + body.len())
     data.push_bytes(body)
-    let w = std.json.Writer.new()
-    parse(data, "", Options {})?.to_json(mut w)
-    let json = w.finish()
+    let json = parse(data, "", Options {})?.to_json(data)
     assert json.contains("\"description\":\"The front\"")
     assert json.contains("\"data\":\"ZGF0YQ==\"")
     assert json.contains("\"compilation\":true")

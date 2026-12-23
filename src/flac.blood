@@ -13,7 +13,7 @@ fn read_flac(mut m: Metadata, start: Reader) fails { Stop } {
         match kind & 0x7f {
             0 => read_stream_info(mut m, block)?,
             4 => read_comments(mut m, mut Reader.new(block)),
-            6 => { if !m.options.skip_covers { if read_picture(block) is .Some(p) { m.add(.Vorbis, PICTURE, .Picture(p)) } } },
+            6 => { if !m.options.skip_covers { if read_picture(block, .Some(r.at - size)) is .Some(p) { m.add(.Vorbis, PICTURE, .Picture(p)) } } },
             // Padding, application data, seek tables and cue sheets.
             1 | 2 | 3 | 5 => {},
             other => { m.warn("FLAC: unknown block type $other") },
@@ -48,20 +48,25 @@ fn read_comments(mut m: Metadata, mut r: Reader) {
         let _ = r.take(vendor.to_u64())?
         for _ in 0..r.u32_le()? {
             let size = r.u32_le()?
-            let comment = std.text.from_utf8_lossy(r.take(size.to_u64())?)
-            let at = std.text.find(comment, "=") ?? comment.len()
+            let comment = r.take(size.to_u64())?
+            let at = std.bytes.find_byte(comment, 0, comment.len(), '=')
             if at == comment.len() { continue }
-            let name = std.text.upper(comment[0..at])
-            let value: view str = comment[at + 1..comment.len()]
+            let name = std.text.upper(std.text.from_utf8_lossy(comment[0..at]))
+            let value = comment[at + 1..comment.len()]
             if name != PICTURE {
-                m.add(.Vorbis, name, .Text(value.to_owned()))
+                m.add(.Vorbis, name, .Text(std.text.from_utf8_lossy(value)))
             } else if !m.options.skip_covers {
                 let data = std.enc.base64_decode_vec_with(value, .Standard, .Lenient) catch { std.Malformed { .. } => [] }
-                if read_picture(data) is .Some(p) {
-                    m.add(.Vorbis, name, .Picture(p))
-                } else {
+                // As if `data` was the file.
+                let .Some(p) = read_picture(data, .Some(0)) else {
                     m.warn("a picture is damaged")
+                    continue
                 }
+                if p.contents is .InFile { from, to } {
+                    data.truncate(to)
+                    data.consume(from)
+                }
+                m.add(.Vorbis, name, .Picture(Picture { contents: .Copied(move data), ..p }))
             }
         }
     } catch {
@@ -70,7 +75,7 @@ fn read_comments(mut m: Metadata, mut r: Reader) {
 }
 
 /// A picture as FLAC stores them.
-priv fn read_picture(data: [u8]) -> Option<Picture> {
+priv fn read_picture(data: [u8], place: Option<u64>) -> Option<Picture> {
     try {
         let r = Reader.new(data)
         let role = picture_role(r.u32_be()?.to_u64())
@@ -81,8 +86,9 @@ priv fn read_picture(data: [u8]) -> Option<Picture> {
         let size = PictureSize { width: r.u32_be()?, height: r.u32_be()?, depth: r.u32_be()?, colors: r.u32_be()? }
         // Sizes that do not fit in 24 bits are written wrong by some programs.
         let length = std.num.min(r.u32_be()?.to_u64(), r.left())
-        let contents = r.take(length)?.to_vec()
-        .Some(Picture { format, role, description: .Some(description), size: .Some(size), data: contents })
+        let at = r.at
+        let picture = Picture.new(format, r.take(length)?, after(place, at))
+        .Some(Picture { role, description: .Some(description), size: .Some(size), ..picture })
     } catch {
         Stop.End | Stop.Invalid { .. } => .None,
     }

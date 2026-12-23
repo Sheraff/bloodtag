@@ -132,7 +132,7 @@ pub struct NativeTag { pub kind: TagKind, pub id: str, pub value: Value }
 pub struct Picture {
     /// The MIME type.
     pub format: str
-    pub data: Vec<u8>
+    pub contents: Contents
     /// What it shows, such as `Cover (front)`.
     pub role: Option<str> = .None
     pub description: Option<str> = .None
@@ -143,6 +143,39 @@ pub struct Picture {
 
 @derive(Copy)
 pub struct PictureSize { pub width: u32, pub height: u32, pub depth: u32, pub colors: u32 }
+
+/// The bytes of a picture. They can be large, so they stay in the file if they are there in one piece.
+pub enum Contents {
+    InFile { from: u64, to: u64 }
+    Copied(Vec<u8>)
+}
+
+pub fn Contents.len(c: Contents) -> u64 {
+    match c {
+        .InFile { from, to } => to - from,
+        .Copied(data) => data.len(),
+    }
+}
+
+/// The bytes themselves, of a picture that was found in `file`.
+pub fn Contents.bytes(c: Contents, file: [u8]) -> [u8] {
+    match c {
+        .InFile { from, to } => file[from..to],
+        .Copied(data) => data,
+    }
+}
+
+/// A picture of `data`, which is at `place` in the file, if it is there. Without a `stated` type its contents tell what it is.
+fn Picture.new(stated: str, data: [u8], place: Option<u64>) -> Picture {
+    let format = if stated.is_empty() { image_type(data) } else { std.text.lower(stated) }
+    Picture {
+        format: if format == "image/jpg" { "image/jpeg" } else { format }
+        contents: if place is .Some(at) { .InFile { from: at, to: at + data.len() } } else { .Copied(data.to_vec()) }
+    }
+}
+
+/// `n` bytes after a place in the file.
+fn after(place: Option<u64>, n: u64) -> Option<u64> { if place is .Some(at) { .Some(at + n) } else { .None } }
 
 /// A number and how many there are, as in track 3 of 12.
 @derive(Copy, Eq)
@@ -198,9 +231,8 @@ fn Metadata.has_kind(m: Metadata, kind: TagKind) -> bool {
 }
 
 /// Record a tag of the file.
-fn Metadata.add(mut m: Metadata, kind: TagKind, id: str, move original: Value) {
+fn Metadata.add(mut m: Metadata, kind: TagKind, id: str, move value: Value) {
     if !m.has_kind(kind) { m.format.tag_kinds.push(kind) }
-    let value = complete_picture(move original)
     if m.options.native { m.native.push(NativeTag { kind, id: id.clone(), value: value.clone() }) }
 
     // What some formats put in the value belongs to the name.
@@ -227,19 +259,6 @@ fn rating(source: str, score: Option<f64>) -> Value {
     let fields: Vec<Field> = [Field { key: "source", value: .Text(source.clone()) }]
     if score is .Some(x) { fields.push(Field { key: "rating", value: .Number(x) }) }
     .Object(move fields)
-}
-
-/// Fill in the type of a picture from its contents.
-priv fn complete_picture(move value: Value) -> Value {
-    match move value {
-        .Picture(p) => {
-            if p.format.len() == 0 { p.format = image_type(p.data) }
-            p.format = std.text.lower(p.format)
-            if p.format == "image/jpg" { p.format = "image/jpeg" }
-            .Picture(move p)
-        },
-        other => move other,
-    }
 }
 
 priv fn image_type(data: [u8]) -> str {
@@ -302,8 +321,8 @@ priv fn Metadata.set_common(mut m: Metadata, rank: u64, name: str, move value: V
         },
         "picture" => {
             if value is .Picture(p) {
-                if p.data.is_empty() { m.warn("Empty picture tag found") }
-                if p.data.is_empty() || p.format.is_empty() { return }
+                if p.contents.len() == 0 { m.warn("Empty picture tag found") }
+                if p.contents.len() == 0 || p.format.is_empty() { return }
             } else {
                 return
             }

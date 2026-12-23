@@ -1,9 +1,22 @@
 /// MP3 (and layers I and II) and raw AAC (ADTS).
 namespace bloodtag
 
+@derive(Copy, Eq)
+priv enum MpegVersion { V1, V2, V25, V4 }
+
+priv fn MpegVersion.name(v: MpegVersion) -> str {
+    match v {
+        .V1 => "1",
+        .V2 => "2",
+        .V25 => "2.5",
+        .V4 => "4",
+    }
+}
+
+@derive(Copy)
 priv struct FrameHeader {
-    /// 1, 2, or 2.5 for MPEG audio; 2 or 4 for AAC.
-    version: str
+    /// Up to 2.5 for MPEG audio; 2 or 4 for AAC.
+    version: MpegVersion
     /// 0 for AAC.
     layer: u64
     bitrate: u64
@@ -41,7 +54,7 @@ priv fn read_header(data: [u8], at: u64) -> Option<FrameHeader> {
         let channels = AAC_CHANNELS[(word >> 6) & 7]
         if rate >= AAC_RATES.len() || channels == 0 { return .None }
         return .Some(FrameHeader {
-            version: if version == 2 { "4" } else { "2" }
+            version: if version == 2 { .V4 } else { .V2 }
             layer, bitrate: 0, sample_rate: AAC_RATES[rate], channels, crc, padded: false, profile: (word >> 14) & 3
         })
     }
@@ -50,7 +63,7 @@ priv fn read_header(data: [u8], at: u64) -> Option<FrameHeader> {
     if version == 1 || layer == 0 || bitrate == 0 || bitrate == 15 || rate == 3 { return .None }
     let base = [44100u64, 48000u64, 32000u64][rate]
     .Some(FrameHeader {
-        version: match version { 3 => "1", 2 => "2", _ => "2.5" }
+        version: match version { 3 => .V1, 2 => .V2, _ => .V25 }
         layer
         bitrate: BITRATES[(if version == 3 { layer - 1 } else { layer + 2 }) * 15 + bitrate] * 1000
         sample_rate: match version { 3 => base, 2 => base / 2, _ => base / 4 }
@@ -64,7 +77,7 @@ priv fn read_header(data: [u8], at: u64) -> Option<FrameHeader> {
 priv fn FrameHeader.samples(h: FrameHeader) -> u64 {
     match h.layer {
         1 => 384,
-        3 => if h.version == "1" { 1152 } else { 576 },
+        3 => if h.version == .V1 { 1152 } else { 576 },
         0 => 1024,
         _ => 1152,
     }
@@ -79,7 +92,7 @@ priv fn FrameHeader.size(h: FrameHeader) -> u64 {
 /// What sits between the header and where a Xing header would be.
 priv fn FrameHeader.side_info(h: FrameHeader) -> u64 {
     if h.layer != 3 { return 2 }
-    if h.version == "1" { if h.channels == 1 { 17 } else { 32 } } else if h.channels == 1 { 9 } else { 17 }
+    if h.version == .V1 { if h.channels == 1 { 17 } else { 32 } } else if h.channels == 1 { 9 } else { 17 }
 }
 
 /// Whether `data` starts with a frame that another one follows, or with one that fills the file.
@@ -111,6 +124,8 @@ priv struct Walk {
     total: u64 = 0
     /// Whether frames are being counted to learn the duration.
     counting: bool = false
+    /// The version and layer that `format` describes.
+    described: Option<(MpegVersion, u64)> = .None
 }
 
 /// Go to the next byte that looks like the start of a frame. `false` at the end.
@@ -176,15 +191,12 @@ priv fn Walk.run(mut w: Walk, mut m: Metadata) -> bool fails { Stop } {
         }
         w.frames += 1
         m.format.sample_rate = .Some(h.sample_rate.to_f64())
-        if h.layer == 0 {
-            m.format.container = .Some("ADTS/MPEG-${h.version}")
-            m.format.codec = .Some("AAC")
-            if w.aac_frame(mut m, h)? { return true }
-        } else {
-            m.format.container = .Some("MPEG")
-            m.format.codec = .Some("MPEG ${h.version} Layer ${h.layer}")
-            if w.mpeg_frame(mut m, h)? { return true }
+        if w.described != .Some((h.version, h.layer)) {
+            w.described = .Some((h.version, h.layer))
+            m.format.container = .Some(if h.layer == 0 { "ADTS/MPEG-${h.version.name()}" } else { "MPEG" })
+            m.format.codec = .Some(if h.layer == 0 { "AAC" } else { "MPEG ${h.version.name()} Layer ${h.layer}" })
         }
+        if (if h.layer == 0 { w.aac_frame(mut m, h)? } else { w.mpeg_frame(mut m, h)? }) { return true }
     }
 }
 
@@ -228,16 +240,19 @@ priv fn Walk.mpeg_frame(mut w: Walk, mut m: Metadata, h: FrameHeader) -> bool fa
     }
     if w.frames > 1 && h.crc { let _ = w.r.take(2)? }
     let _ = w.r.take(h.side_info())?
-    match latin1(w.r.take(4)?) {
-        "Info" => {
+    match std.bytes.load_u32_be(w.r.take(4)?, 0) {
+        // Info
+        0x496e666f => {
             m.format.codec_profile = .Some("CBR")
             if w.xing(mut m, h)? { return false }
         },
-        "Xing" => {
+        // Xing
+        0x58696e67 => {
             m.format.codec_profile = .Some("VBR")
             if w.xing(mut m, h)? { return false }
         },
-        "LAME" => {
+        // LAME
+        0x4c414d45 => {
             if w.r.at + 6 <= end { m.format.tool = .Some("LAME ${ascii(w.r.take(6)?)}") }
         },
         _ => {},

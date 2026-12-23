@@ -18,12 +18,61 @@ priv const HELP: str = """
     A file that cannot be read gets the line {"error": "..."}, and the exit code is then 1.
     """
 
-priv fn read(path: std.path.OsPath, options: Options) -> Metadata needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
-    let fd = std.sys.Fs.open_os(path, .Read)?
+/// What is used again for each file.
+priv struct Printer {
+    writer: std.json.Writer
+    holes: Vec<Hole>
+    /// For the base64 of parts of pictures.
+    chunk: Vec<u8>
+}
+
+/// Bytes of a picture to encode at a time.
+priv const PART: u64 = 24576
+
+/// Print the text in `p.writer`, with the pictures from `file` in its holes.
+priv fn Printer.flush(mut p: Printer, file: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let at = 0u64
+    for hole in p.holes {
+        std.sys.Stdio.write_out(p.writer.view_of()[at..hole.at])?
+        at = hole.at
+        if p.chunk.is_empty() { p.chunk = std.Vec.zeroed_u8(PART / 3 * 4) }
+        let from = hole.from
+        while from < hole.to {
+            let to = std.num.min(from + PART, hole.to)
+            let size = std.enc.base64_encode_into(file[from..to], .Standard, mut p.chunk)
+            std.sys.Stdio.write_out(p.chunk[0..size])?
+            from = to
+        }
+    }
+    std.sys.Stdio.write_out(p.writer.view_of()[at..p.writer.len()])?
+}
+
+/// Why a file has no metadata.
+priv struct Problem { text: str }
+
+/// Print the metadata of a file as a line.
+priv fn Printer.print(mut p: Printer, path: std.path.OsPath, options: Options)
+needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let fd = std.sys.Fs.open_os(path, .Read) catch { std.sys.IoError { kind, .. } => { fail Problem { text: explain(kind) } } }
     defer std.sys.Fs.close_quiet(move fd)
-    let map = std.sys.Fs.mmap_ro_fd(fd)?
+    let map = std.sys.Fs.mmap_ro_fd(fd) catch { std.sys.IoError { kind, .. } => { fail Problem { text: explain(kind) } } }
     defer { map.close() catch { _ => () } }
-    parse(map.view_of(), path.to_str_lossy(), options)?
+    let file = map.view_of()
+    let m = parse(file, path.to_str_lossy(), options) catch {
+        Stop.End => { fail Problem { text: "the file is cut off" } },
+        Stop.Invalid { reason } => { fail Problem { text: reason } },
+    }
+    m.write_json(mut p.writer, mut p.holes)
+    p.writer.newline()
+    p.flush(file)?
+}
+
+priv fn explain(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "no such file",
+        .Denied => "permission denied",
+        _ => "could not read the file",
+    }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -61,30 +110,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 2
     }
     let status = 0u8
+    let p = Printer { writer: std.json.Writer.new(), holes: [], chunk: [] }
     for path in files {
-        let w = std.json.Writer.new()
-        let problem = try {
-            read(path, options)?.to_json(mut w)
-            ""
-        } catch {
-            Stop.End => "the file is cut off",
-            Stop.Invalid { reason } => reason,
-            std.sys.IoError { kind, .. } => match kind {
-                .NotFound => "no such file",
-                .Denied => "permission denied",
-                _ => "could not read the file",
+        p.writer.clear()
+        p.holes.clear()
+        p.print(path, options) catch {
+            Problem { text } => {
+                std.sys.Stdio.eprintln("bloodtag: ${path.to_str_lossy()}: $text")
+                p.writer.clear()
+                p.writer.begin_object()
+                p.writer.field_str("error", text)
+                p.writer.end_object()
+                p.writer.newline()
+                p.flush([]) catch { std.sys.IoError { .. } => { return 1 } }
+                status = 1
             },
+            std.sys.IoError { .. } => { return 1 },
         }
-        if problem.len() > 0 {
-            std.sys.Stdio.eprintln("bloodtag: ${path.to_str_lossy()}: $problem")
-            w = std.json.Writer.new()
-            w.begin_object()
-            w.field_str("error", problem)
-            w.end_object()
-            status = 1
-        }
-        w.newline()
-        std.sys.Stdio.write_out(w.view_of()) catch { _ => { return 1 } }
     }
     status
 }

@@ -132,8 +132,9 @@ priv fn read_segment(mut m: Metadata, data: [u8], segment: Element) {
         }
     }
     for e in s.attachments {
-        let body = e.body(data)
-        for file in list_elements(body) { if file.id == 0x61a7 { read_attachment(mut m, file.body(body)) } }
+        for file in list_elements(e.body(data)) {
+            if file.id == 0x61a7 { read_attachment(mut m, data[e.from + file.from..e.from + file.to], e.from + file.from) }
+        }
     }
     if m.format.duration is .None && s.end > 0 { m.format.duration = .Some(s.end.to_f64() * s.scale.to_f64() / 1e9) }
 }
@@ -274,21 +275,28 @@ priv fn read_tag(mut m: Metadata, body: [u8]) {
     }
 }
 
-priv fn read_attachment(mut m: Metadata, body: [u8]) {
+/// Read an attached file, which is at `place`.
+priv fn read_attachment(mut m: Metadata, body: [u8], place: u64) {
     if m.options.skip_covers { return }
-    let picture = Picture { format: "", data: [] }
+    let format = ""
+    let name: Option<str> = .None
+    let description: Option<str> = .None
+    let at = 0u64
     let contents: [u8] = []
     for e in list_elements(body) {
         let data = e.body(body)
         match e.id {
-            0x467e => { picture.description = .Some(read_text(data)) },
-            0x466e => { picture.name = .Some(read_text(data)) },
-            0x4660 => { picture.format = read_text(data) },
-            0x465c => { contents = data },
+            0x467e => { description = .Some(read_text(data)) },
+            0x466e => { name = .Some(read_text(data)) },
+            0x4660 => { format = read_text(data) },
+            0x465c => {
+                contents = data
+                at = e.from
+            },
             _ => {},
         }
     }
-    if !picture.format.starts_with("image/") { return }
-    picture.data = contents.to_vec()
-    m.add(.Matroska, "picture", .Picture(picture))
+    if !format.starts_with("image/") { return }
+    let picture = Picture.new(format, contents, .Some(place + at))
+    m.add(.Matroska, "picture", .Picture(Picture { name, description, ..picture }))
 }

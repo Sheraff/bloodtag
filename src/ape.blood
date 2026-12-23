@@ -41,11 +41,8 @@ fn read_ape_items(mut m: Metadata, data: [u8], at: u64, footer: ApeFooter) fails
                 if m.options.skip_covers { continue }
                 let end = find_nul(value, 0, .Latin1)
                 let start = std.num.min(end + 1, value.len())
-                m.add(.Ape, key, .Picture(Picture {
-                    format: ""
-                    data: value[start..value.len()].to_vec()
-                    description: .Some(decode_plain(value[0..end]))
-                }))
+                let picture = Picture.new("", value[start..value.len()], .Some(at + r.at - value.len() + start))
+                m.add(.Ape, key, .Picture(Picture { description: .Some(decode_plain(value[0..end])), ..picture }))
             },
             // Links to elsewhere.
             2 => {},

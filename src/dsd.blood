@@ -20,7 +20,7 @@ fn read_dsf(mut m: Metadata, data: [u8]) fails { Stop } {
         if rate > 0.0 { m.format.duration = .Some(samples / rate) }
         m.format.bitrate = .Some(bits.to_f64() * rate * channels.to_f64())
     }
-    if tags > 0 && tags < data.len() { read_embedded_id3(mut m, data[tags..data.len()]) }
+    if tags > 0 && tags < data.len() { read_embedded_id3(mut m, data, tags, data.len()) }
 }
 
 fn read_dsdiff(mut m: Metadata, data: [u8]) fails { Stop } {
@@ -33,10 +33,11 @@ fn read_dsdiff(mut m: Metadata, data: [u8]) fails { Stop } {
     while r.left() >= 12 {
         let id = latin1(r.take(4)?)
         let size = r.u64_be()?
+        let from = r.at
         let body = r.take_chunk(size)
         match id {
             "PROP" => { if starts_with(body, "SND ") { read_dsdiff_sound(mut m, mut Reader { data: body, at: 4 })? } },
-            "ID3 " => read_embedded_id3(mut m, body),
+            "ID3 " => read_embedded_id3(mut m, data, from, from + body.len()),
             "DSD " => {
                 let channels = m.format.channels ?? 0
                 let rate = m.format.sample_rate ?? 0.0

@@ -1,8 +1,29 @@
 /// Metadata as the JSON that music-metadata's result would turn into. What differs is binary data, which is in base64.
 namespace bloodtag
 
-/// Write `m` to `w` as an object.
-pub fn Metadata.to_json(m: Metadata, mut w: std.json.Writer) {
+/// A picture that is left out of the text: the file's bytes `from..to` belong at `at`, in base64.
+@derive(Copy)
+struct Hole { at: u64, from: u64, to: u64 }
+
+/// The metadata of `file` as an object.
+pub fn Metadata.to_json(m: Metadata, file: [u8]) -> str {
+    let w = std.json.Writer.new()
+    let holes: Vec<Hole> = []
+    m.write_json(mut w, mut holes)
+    let text = w.finish()
+    let whole = ""
+    let at = 0u64
+    for hole in holes {
+        whole.push(text[at..hole.at])
+        whole.push(std.enc.base64_str(file[hole.from..hole.to], .Standard))
+        at = hole.at
+    }
+    whole.push(text[at..text.len()])
+    whole
+}
+
+/// Write `m` to `w` as an object, with holes for the pictures.
+fn Metadata.write_json(m: Metadata, mut w: std.json.Writer, mut holes: Vec<Hole>) {
     w.begin_object()
     w.key("format")
     write_format(m.format, mut w)
@@ -17,7 +38,7 @@ pub fn Metadata.to_json(m: Metadata, mut w: std.json.Writer) {
                 w.begin_object()
                 w.field_str("id", tag.id)
                 w.key("value")
-                write_value(tag.value, mut w)
+                write_value(tag.value, mut w, mut holes)
                 w.end_object()
             }
             w.end_array()
@@ -36,7 +57,7 @@ pub fn Metadata.to_json(m: Metadata, mut w: std.json.Writer) {
     w.end_array()
     w.end_object()
     w.key("common")
-    write_common(m.common, mut w)
+    write_common(m.common, mut w, mut holes)
     w.end_object()
 }
 
@@ -76,6 +97,8 @@ priv fn field_time(mut w: std.json.Writer, name: str, value: Option<i64>) {
 priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 priv fn write_format(f: Format, mut w: std.json.Writer) {
+    // Pictures are never among these.
+    let no_holes: Vec<Hole> = []
     w.begin_object()
     w.key("tagTypes")
     w.begin_array()
@@ -100,7 +123,7 @@ priv fn write_format(f: Format, mut w: std.json.Writer) {
         }
         for other in track.others {
             w.key(other.key)
-            write_value(other.value, mut w)
+            write_value(other.value, mut w, mut no_holes)
         }
         w.end_object()
     }
@@ -146,7 +169,7 @@ priv fn write_position(name: str, p: Position, mut w: std.json.Writer) {
     w.end_object()
 }
 
-priv fn write_common(c: Common, mut w: std.json.Writer) {
+priv fn write_common(c: Common, mut w: std.json.Writer, mut holes: Vec<Hole>) {
     w.begin_object()
     write_position("track", c.track, mut w)
     write_position("disk", c.disk, mut w)
@@ -161,16 +184,16 @@ priv fn write_common(c: Common, mut w: std.json.Writer) {
         w.key(tag.name)
         if tag.is_list {
             w.begin_array()
-            for value in tag.values { write_value(value, mut w) }
+            for value in tag.values { write_value(value, mut w, mut holes) }
             w.end_array()
         } else {
-            write_value(tag.values[0], mut w)
+            write_value(tag.values[0], mut w, mut holes)
         }
     }
     w.end_object()
 }
 
-priv fn write_value(value: Value, mut w: std.json.Writer) {
+priv fn write_value(value: Value, mut w: std.json.Writer, mut holes: Vec<Hole>) {
     match value {
         .Null => w.null(),
         .Bool(yes) => w.bool(yes),
@@ -190,19 +213,29 @@ priv fn write_value(value: Value, mut w: std.json.Writer) {
                 w.field_u64("colour_depth", size.depth.to_u64())
                 w.field_u64("indexed_color", size.colors.to_u64())
             }
-            w.field_str("data", std.enc.base64_str(p.data, .Standard))
+            match p.contents {
+                .InFile { from, to } => {
+                    w.field_str("data", "")
+                    // Between the quotes.
+                    holes.push(Hole { at: w.len() - 1, from, to })
+                },
+                .Copied(data) => {
+                    w.reserve(std.enc.base64_encoded_len(data.len(), .Standard) + 64)
+                    w.field_str("data", std.enc.base64_str(data, .Standard))
+                },
+            }
             w.end_object()
         },
         .List(values) => {
             w.begin_array()
-            for x in values { write_value(x, mut w) }
+            for x in values { write_value(x, mut w, mut holes) }
             w.end_array()
         },
         .Object(fields) => {
             w.begin_object()
             for f in fields {
                 w.key(f.key)
-                write_value(f.value, mut w)
+                write_value(f.value, mut w, mut holes)
             }
             w.end_object()
         },

@@ -33,10 +33,9 @@ priv fn compare_field(want: std.json.Value, object: std.json.Value, key: str, pa
     }
 }
 
-fn to_value(m: Metadata) -> std.json.Value fails { std.json.Bad } {
-    let w = std.json.Writer.new()
-    m.to_json(mut w)
-    std.json.Value.parse(w.finish())?
+/// What the metadata of `file` looks like from outside.
+fn to_value(file: [u8], name: str) -> std.json.Value fails { Stop, std.json.Bad } {
+    std.json.Value.parse(parse(file, name, EVERYTHING)?.to_json(file))?
 }
 
 test "everything is as music-metadata reports it" {
@@ -48,19 +47,19 @@ test "everything is as music-metadata reports it" {
             if line.is_empty() { continue }
             let want = std.json.Value.parse(line)?
             let name = (want.get_view("file") ?? want).as_str() ?? ""
-            let got = to_value(parse(load(name)?, name, EVERYTHING)?)?
+            let got = to_value(load(name)?, name)?
             for key in ["format", "common", "native"] { compare_field(want.get_view(key) ?? want, got, key, name, mut found) }
             files += 1
         }
         for text in found { dbg(text.clone()) }
         assert found.is_empty()
-        assert files == 35
+        assert files == 36
     }
 }
 
 test "covers can be left out" {
     provide { std.sys.Host } {
-        for name in ["vbr.mp3", "aac.m4a", "picture.flac", "cover.mka"] {
+        for name in ["vbr.mp3", "aac.m4a", "picture.flac", "cover.mka", "cover.ogg"] {
             let data = load(name)?
             assert parse(data, name, Options {})?.common.find("picture") is .Some(_)
             assert parse(data, name, Options { skip_covers: true })?.common.find("picture") is .None
@@ -83,7 +82,7 @@ test "damaged files do no harm" (seed: u64) {
                     data[random.below(reach)] = [0u8, 1, 127, 128, 255, 73][random.below(6)]
                 }
                 if random.below(3) == 0 { data.truncate(random.below(data.len())) }
-                let _ = try { let _ = to_value(parse(data, entry, EVERYTHING)?)?; true } catch { _ => false }
+                let _ = try { let _ = to_value(data, entry)?; true } catch { _ => false }
             }
         }
     }

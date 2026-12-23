@@ -47,7 +47,7 @@ priv struct Movie {
 
 fn read_mp4(mut m: Metadata, data: [u8]) {
     let movie = Movie {}
-    read_atoms(mut m, mut movie, data, "", 0)
+    read_atoms(mut m, mut movie, data, 0, "", 0)
 
     let names: Vec<str> = []
     for track in movie.tracks {
@@ -80,8 +80,8 @@ fn read_mp4(mut m: Metadata, data: [u8]) {
     if m.options.chapters { read_chapters(mut m, movie, data) }
 }
 
-/// Read the atoms in `data`, the body of a `parent`.
-priv fn read_atoms(mut m: Metadata, mut movie: Movie, data: [u8], parent: str, depth: u64) {
+/// Read the atoms in `data`, the body of a `parent`, which is at `place` in the file.
+priv fn read_atoms(mut m: Metadata, mut movie: Movie, data: [u8], place: u64, parent: str, depth: u64) {
     let r = Reader.new(data)
     while r.left() >= 8 {
         let start = r.at
@@ -96,19 +96,20 @@ priv fn read_atoms(mut m: Metadata, mut movie: Movie, data: [u8], parent: str, d
         }
         size -= r.at - start
         if size > r.left() && name != "mdat" { m.warn("MP4: atom $name is cut off") }
+        let at = place + r.at
         let body = r.take_most(size)
         if parent == "ilst" {
-            read_item(mut m, name, body)
+            read_item(mut m, name, body, at)
             continue
         }
         match name {
             "moov" | "udta" | "trak" | "mdia" | "minf" | "stbl" | "ilst" | "tref" => {
-                if depth < 16 { read_atoms(mut m, mut movie, body, name, depth + 1) }
+                if depth < 16 { read_atoms(mut m, mut movie, body, at, name, depth + 1) }
             },
             // In MP4 files, but not in QuickTime's, a version comes first.
             "meta" => {
                 let from: u64 = if body.len() >= 8 && body[4..8] == b"hdlr" { 0 } else { std.num.min(4, body.len()) }
-                if depth < 16 { read_atoms(mut m, mut movie, body[from..body.len()], name, depth + 1) }
+                if depth < 16 { read_atoms(mut m, mut movie, body[from..body.len()], at + from, name, depth + 1) }
             },
             "mdat" => { movie.media = size },
             _ => {
@@ -231,14 +232,15 @@ priv fn read_sound(entry: [u8]) -> Option<TrackAudio> {
     })
 }
 
-/// Read an item of the `ilst` atom.
-priv fn read_item(mut m: Metadata, name: str, body: [u8]) {
+/// Read an item of the `ilst` atom, which is at `place` in the file.
+priv fn read_item(mut m: Metadata, name: str, body: [u8], place: u64) {
     let key = name.clone()
     let r = Reader.new(body)
     while r.left() >= 8 {
         let size = (r.u32_be() ?? 0).to_u64()
         let kind = latin1(r.take(4) ?? [])
         if size < 8 { return }
+        let at = place + r.at
         let part = r.take_most(size - 8)
         match kind {
             // Names of items that Apple did not define have two parts.
@@ -247,17 +249,15 @@ priv fn read_item(mut m: Metadata, name: str, body: [u8]) {
             },
             "data" => {
                 if part.len() < 8 { continue }
-                if read_value(m, key, std.bytes.load_u32_be(part, 0), part[8..part.len()]) is .Some(value) {
-                    let owned = value.clone()
-                    m.add(.Itunes, key, move owned)
-                }
+                let value = read_value(m, key, std.bytes.load_u32_be(part, 0), part[8..part.len()], at + 8)
+                if move value is .Some(found) { m.add(.Itunes, key, move found) }
             },
             _ => { m.warn("MP4: item $key has an unknown part $kind") },
         }
     }
 }
 
-priv fn read_value(m: Metadata, key: str, kind: u32, data: [u8]) -> Option<Value> {
+priv fn read_value(m: Metadata, key: str, kind: u32, data: [u8], place: u64) -> Option<Value> {
     match kind {
         0 => {
             if (key == "trkn" || key == "disk") && data.len() >= 6 {
@@ -271,7 +271,7 @@ priv fn read_value(m: Metadata, key: str, kind: u32, data: [u8]) -> Option<Value
         1 | 18 => .Some(.Text(std.text.from_utf8_lossy(data))),
         13 | 14 => {
             if m.options.skip_covers { return .None }
-            .Some(.Picture(Picture { format: if kind == 13 { "image/jpeg" } else { "image/png" }, data: data.to_vec() }))
+            .Some(.Picture(Picture.new(if kind == 13 { "image/jpeg" } else { "image/png" }, data, .Some(place))))
         },
         21 | 65 | 66 | 67 => read_integer(data, true),
         22 => read_integer(data, false),
