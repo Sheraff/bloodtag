@@ -101,6 +101,7 @@ priv fn last_granule(data: [u8], serial: u32, from: u64) -> Option<u64> {
 
 fn read_ogg(mut m: Metadata, data: [u8]) fails { Stop } {
     m.format.container = .Some("Ogg")
+    m.format.lossless = .Some(false)
     // All streams start before any goes on. Take the first with audio.
     let at = 0u64
     let streams = 0u64
@@ -129,8 +130,9 @@ fn read_ogg(mut m: Metadata, data: [u8]) fails { Stop } {
             if rate > 0.0 && samples > 0 {
                 let seconds = samples.to_f64() / rate
                 m.format.duration = .Some(seconds)
-                // Speex does not always state it.
-                if m.format.bitrate is .None { m.format.bitrate = .Some((data.len() - head.end).to_f64() * 8.0 / seconds) }
+                // Vorbis states what it aimed at, and Speex not always. Next to video, that is all there is to know.
+                let alone = streams == 1 && (if read_page(data, at) is .Some(next) { (next.flags & 2) == 0 } else { true })
+                if alone || m.format.bitrate is .None { m.format.bitrate = .Some((data.len() - head.end).to_f64() * 8.0 / seconds) }
             }
         }
         return

@@ -4,8 +4,14 @@
 /// the decoder gets to know is right, so that comes first.
 namespace bloodtag
 
-/// Read a sample description, which starts with its format. Those of video look the same, but have no sample rate there.
-fn read_sound(entry: [u8]) -> Option<TrackAudio> {
+struct Sound {
+    audio: TrackAudio = TrackAudio {}
+    /// If it is not what the format of the description stands for.
+    codec: Option<str> = .None
+}
+
+/// Read a sample description, which starts with its format.
+fn read_sound(entry: [u8]) -> Option<Sound> {
     if entry.len() < 32 { return .None }
     let version = std.bytes.load_u16_be(entry, 12)
     if version > 2 { return .None }
@@ -26,15 +32,16 @@ fn read_sound(entry: [u8]) -> Option<TrackAudio> {
         // Without the size in front of the description, which its own count includes.
         from = std.num.max(std.bytes.load_u32_be(entry, 32).to_u64(), 72) - 4
     }
+    let sound = Sound { audio }
     let format = latin1(entry[0..4])
     if (format == "mp4a" || format == "alac" || format == "fLaC") && from < entry.len() {
-        read_configuration(mut audio, entry[from..entry.len()], 0) catch { Stop.End | Stop.Invalid { .. } => {} }
+        read_configuration(mut sound, entry[from..entry.len()], 0) catch { Stop.End | Stop.Invalid { .. } => {} }
     }
-    .Some(audio)
+    .Some(sound)
 }
 
 /// Look through the atoms after a description for what the decoder needs.
-priv fn read_configuration(mut audio: TrackAudio, atoms: [u8], depth: u64) fails { Stop } {
+priv fn read_configuration(mut sound: Sound, atoms: [u8], depth: u64) fails { Stop } {
     let r = Reader.new(atoms)
     while r.left() >= 8 {
         let size = r.u32_be()?.to_u64()
@@ -43,22 +50,22 @@ priv fn read_configuration(mut audio: TrackAudio, atoms: [u8], depth: u64) fails
         let body = Reader.new(r.take_most(size - 8))
         match name {
             // QuickTime puts the others in this one.
-            "wave" => { if depth == 0 { read_configuration(mut audio, body.data, 1)? } },
-            "esds" => read_descriptors(mut audio, mut body)?,
+            "wave" => { if depth == 0 { read_configuration(mut sound, body.data, 1)? } },
+            "esds" => read_descriptors(mut sound, mut body)?,
             "alac" => {
                 body.skip(4)
                 let cookie = body.take(24)?
-                audio.bits = .Some(cookie[5].to_i64())
-                audio.channels = .Some(cookie[9].to_i64())
-                audio.sample_rate = .Some(std.bytes.load_u32_be(cookie, 20).to_f64())
+                sound.audio.bits = .Some(cookie[5].to_i64())
+                sound.audio.channels = .Some(cookie[9].to_i64())
+                sound.audio.sample_rate = .Some(std.bytes.load_u32_be(cookie, 20).to_f64())
             },
             "dfLa" => {
                 // The stream info of FLAC, after a version and the header of the block.
                 body.skip(8)
                 let bits = std.bytes.load_u64_be(body.take(34)?, 10)
-                audio.sample_rate = .Some((bits >> 44).to_f64())
-                audio.channels = .Some((((bits >> 41) & 7) + 1).to_i64())
-                audio.bits = .Some((((bits >> 36) & 31) + 1).to_i64())
+                sound.audio.sample_rate = .Some((bits >> 44).to_f64())
+                sound.audio.channels = .Some((((bits >> 41) & 7) + 1).to_i64())
+                sound.audio.bits = .Some((((bits >> 36) & 31) + 1).to_i64())
             },
             _ => {},
         }
@@ -66,7 +73,7 @@ priv fn read_configuration(mut audio: TrackAudio, atoms: [u8], depth: u64) fails
 }
 
 /// Descriptors are nested: that of the stream has that of the decoder in it, and that has its configuration.
-priv fn read_descriptors(mut audio: TrackAudio, mut r: Reader) fails { Stop } {
+priv fn read_descriptors(mut sound: Sound, mut r: Reader) fails { Stop } {
     r.skip(4)
     while r.left() > 0 {
         let tag = r.u8()?
@@ -89,17 +96,37 @@ priv fn read_descriptors(mut audio: TrackAudio, mut r: Reader) fails { Stop } {
                 if (flags & 0x20) != 0 { r.skip(2) }
             },
             4 => {
-                // MPEG-4 audio and the kinds of AAC in MPEG-2. Others, such as MP3, have no such configuration.
-                let kind = r.u8()?
-                if kind != 0x40 && (kind < 0x66 || kind > 0x68) { return }
+                match r.u8()? {
+                    // MPEG-4 audio, and the kinds of AAC in MPEG-2.
+                    0x40 | 0x66 | 0x67 | 0x68 => {},
+                    // Others have no such configuration.
+                    kind => {
+                        sound.codec = other_codec(kind)
+                        return
+                    },
+                }
                 r.skip(12)
             },
             5 => {
-                read_aac_configuration(mut audio, r.take(size)?)
+                read_aac_configuration(mut sound.audio, r.take(size)?)
                 return
             },
             _ => r.skip(size),
         }
+    }
+}
+
+/// What else `mp4a` can be, by the numbers that the MP4 registration authority gives out.
+priv fn other_codec(kind: u8) -> Option<str> {
+    match kind {
+        0x69 => .Some("MPEG-2 layer 3"),
+        0x6b => .Some("MPEG-1 layer 3"),
+        0xa5 => .Some("AC-3"),
+        0xa6 => .Some("E-AC-3"),
+        0xa9 => .Some("DTS"),
+        0xad => .Some("Opus"),
+        0xdd => .Some("Vorbis"),
+        _ => .None,
     }
 }
 

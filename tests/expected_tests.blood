@@ -2,17 +2,22 @@
 namespace bloodtag
 
 /// Where music-metadata is wrong or silent, by what ffmpeg makes of the files. `tests/truth_tests.blood` has what is right instead.
-priv const WRONG: [str; 13] = [
+priv const WRONG: [str; 8] = [
     // The whole file taken for constant bitrate because its first frames are the same.
-    "vbr_no_xing.mp3.format.bitrate", "vbr_no_xing.mp3.format.codecProfile", "vbr_no_xing.mp3.format.duration",
-    "vbr_no_xing.mp3.format.numberOfSamples",
+    "vbr_no_xing.mp3.format.",
     // The size of a file that was cut off, divided by the duration it had before.
     "upstream_adts-0-frame.mp3.format.bitrate", "upstream_issue-554.mp3.format.bitrate",
     "upstream_issue-828.mp3.format.bitrate", "upstream_tcon.mp3.format.bitrate",
     // Two frames are taken for none.
-    "upstream_pr-544-id3v24.mp3.format.", "upstream_pr-544-id3v24.mp3.format ",
-    // Left out.
-    "upstream_asf.wma.format.sampleRate", "upstream_asf.wma.format.numberOfChannels", "upstream_female_scrub.spx.format.bitrate",
+    "upstream_pr-544-id3v24.mp3.format.",
+    // What Vorbis aimed at, not what it is.
+    "vorbis.ogg.format.bitrate", "cover.ogg.format.bitrate",
+]
+
+/// Technical properties that music-metadata leaves out for some formats. `tests/truth_tests.blood` and ffmpeg check them.
+priv const ADDED: [str; 4] = [
+    ".format.bitrate is unexpected", ".format.lossless is unexpected", ".format.sampleRate is unexpected",
+    ".format.numberOfChannels is unexpected",
 ]
 
 const EVERYTHING: Options = Options { duration: true, chapters: true, native: true }
@@ -65,7 +70,7 @@ test "everything is as music-metadata reports it" {
             for key in ["format", "common", "native"] { compare_field(want.get_view(key) ?? want, got, key, name, mut found) }
             files += 1
         }
-        found.retain { text => !WRONG.any { known => text.starts_with(known) } }
+        found.retain { text => !WRONG.any { known => text.starts_with(known) } && !ADDED.any { known => text.ends_with(known) } }
         for text in found { dbg(text.clone()) }
         assert found.is_empty()
         assert files == 36

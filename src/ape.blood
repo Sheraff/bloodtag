@@ -72,7 +72,13 @@ fn read_monkeys_audio(mut m: Metadata, data: [u8]) fails { Stop } {
     m.format.sample_rate = .Some(rate.to_f64())
     m.format.channels = .Some(std.bytes.load_u16_le(header, 18).to_u64())
     let samples = last_frame + (if frames > 1 { frame * (frames - 1) } else { 0 })
-    if rate > 0 { m.format.duration = .Some(samples.to_f64() / rate.to_f64()) }
+    if rate > 0 && samples > 0 {
+        let seconds = samples.to_f64() / rate.to_f64()
+        m.format.duration = .Some(seconds)
+        // The size of the audio, whose upper half comes second.
+        let size = std.bytes.load_u64_le(descriptor, 24)
+        m.format.bitrate = .Some(size.to_f64() * 8.0 / seconds)
+    }
     // Seek table, header, audio and trailer.
     for at in [16u64, 20u64, 24u64, 32u64] { r.skip(std.bytes.load_u32_le(descriptor, at).to_u64()) }
     if read_footer(data[r.at..data.len()]) is .Some(header) {

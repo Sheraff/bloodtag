@@ -6,7 +6,7 @@ fn read_flac(mut m: Metadata, start: Reader) fails { Stop } {
     let r = start
     if !r.sees("fLaC") { fail Stop.Invalid { reason: "not a FLAC file" } }
     r.skip(4)
-    let info = StreamInfo { block_size: 0, largest_frame: 0, samples: 0 }
+    let info = StreamInfo { block_size: 0, largest_frame: 0, samples: 0, rate: 0 }
     loop {
         let kind = r.u8()?
         let size = r.u24_be()?.to_u64()
@@ -21,9 +21,13 @@ fn read_flac(mut m: Metadata, start: Reader) fails { Stop } {
         }
         if (kind & 0x80) != 0 { break }
     }
-    if m.format.duration is .Some(seconds) { m.format.bitrate = .Some(8.0 * r.left().to_f64() / seconds) }
     let start = r.at
     let end = read_trailing_tags(mut m, r.data, start)?
+    if info.samples == 0 && info.rate > 0 && end > start {
+        // The encoder could not go back to write it, as when it writes to a pipe. The last frame knows.
+        if last_sample(r.data[start..end], info) is .Some(last) { m.format.duration = .Some(last.to_f64() / info.rate.to_f64()) }
+    }
+    if m.format.duration is .Some(seconds) { m.format.bitrate = .Some(8.0 * r.left().to_f64() / seconds) }
     if info.samples > 0 && end > start {
         if last_sample(r.data[start..end], info) is .Some(last) { m.expect(info.samples, last, 0) }
     }
@@ -33,26 +37,40 @@ fn read_flac(mut m: Metadata, start: Reader) fails { Stop } {
 priv struct StreamInfo {
     /// Samples in each frame but the last.
     block_size: u64
-    /// In bytes; zero if the encoder did not know.
+    /// In bytes. If the encoder did not know, what it would be without compression.
     largest_frame: u64
+    /// Zero if the encoder did not know.
     samples: u64
+    rate: u64
 }
 
 /// Which sample the last frame ends with. Looks no further back than one frame can be, so it costs next to nothing.
 priv fn last_sample(audio: [u8], info: StreamInfo) -> Option<u64> {
-    let window = if info.largest_frame > 0 { info.largest_frame + 16 } else { 65536 }
-    let at = if audio.len() > window { audio.len() - window } else { 0 }
-    let last: Option<u64> = .None
+    let at = if audio.len() > info.largest_frame + 16 { audio.len() - info.largest_frame - 16 } else { 0 }
+    // Where frames seem to start, and with which sample they end. Audio can look like that, but seldom does.
+    let found: Vec<(u64, u64)> = []
     while at < audio.len() {
         at = std.bytes.find_byte(audio, at, audio.len(), 0xff)
         if frame_end(audio, at, info) is .Some(end) {
-            // Audio can look like the start of a frame, but not like that of the last one.
+            // Nothing but the last frame ends where the audio does.
             if end == info.samples { return .Some(end) }
-            if end < info.samples { last = .Some(std.num.max(last ?? 0, end)) }
+            if info.samples == 0 || end < info.samples { found.push((at, end)) }
         }
         at += 1
     }
-    last
+    if found.is_empty() { return .None }
+    if info.samples == 0 {
+        // Without knowing the end, take the last that is a whole frame. Several frames in a row pass for one, so start at the end.
+        let i = found.len()
+        while i > 0 {
+            i -= 1
+            if is_whole_frame(audio[found[i].0..audio.len()]) { return .Some(found[i].1) }
+        }
+        return .Some(found[found.len() - 1].1)
+    }
+    let last = 0u64
+    for frame in found { last = std.num.max(last, frame.1) }
+    .Some(last)
 }
 
 /// Which sample the frame at `at` ends with, if there is one.
@@ -95,6 +113,17 @@ priv fn frame_end(audio: [u8], at: u64, info: StreamInfo) -> Option<u64> {
     .Some(start + size)
 }
 
+/// Whether `data` is one frame, which ends with a CRC-16.
+priv fn is_whole_frame(data: [u8]) -> bool {
+    let end = data.len() - 2
+    let sum = 0u16
+    for byte in data[0..end] {
+        sum ^= byte.to_u16() << 8
+        for _ in 0..8 { sum = if (sum & 0x8000) != 0 { (sum << 1) ^ 0x8005 } else { sum << 1 } }
+    }
+    sum == std.bytes.load_u16_be(data, end)
+}
+
 /// CRC-8, as in the headers of frames.
 priv fn checksum(data: [u8]) -> u8 {
     let sum = 0u8
@@ -118,11 +147,11 @@ priv fn read_stream_info(mut m: Metadata, block: [u8]) -> StreamInfo fails { Sto
     m.format.bits_per_sample = .Some(((bits >> 36) & 31) + 1)
     m.format.sample_rate = .Some(rate)
     if samples > 0 && rate > 0.0 { m.format.duration = .Some(samples.to_f64() / rate) }
-    StreamInfo {
-        block_size: std.bytes.load_u16_be(block, 2).to_u64()
-        largest_frame: std.bytes.load_u24_be(block, 7).to_u64()
-        samples
-    }
+    let block_size = std.bytes.load_u16_be(block, 2).to_u64()
+    let largest = std.bytes.load_u24_be(block, 7).to_u64()
+    // One more bit for the difference between channels, and some for headers.
+    let uncompressed = block_size * (((bits >> 41) & 7) + 1) * (((bits >> 36) & 31) + 2) / 8 + 64
+    StreamInfo { block_size, largest_frame: if largest > 0 { largest } else { uncompressed }, samples, rate: bits >> 44 }
 }
 
 priv const PICTURE: str = "METADATA_BLOCK_PICTURE"

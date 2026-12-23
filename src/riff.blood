@@ -132,13 +132,20 @@ priv fn aiff_codec(compression: str) -> str {
     }
 }
 
+priv fn is_uncompressed_aiff(compression: str) -> bool {
+    match compression {
+        "NONE" | "sowt" | "twos" | "raw " | "in24" | "in32" | "fl32" | "fl64" | "FL32" | "FL64" => true,
+        _ => false,
+    }
+}
+
 fn read_aiff(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     r.skip(8)
     let compressed = r.sees("AIFC")
     r.skip(4)
     m.format.container = .Some(if compressed { "AIFF-C" } else { "AIFF" })
-    m.format.lossless = .Some(!compressed)
+    m.format.lossless = .Some(true)
     while r.left() >= 8 {
         let id = latin1(r.take(4)?)
         let size = r.u32_be()?.to_u64()
@@ -155,6 +162,8 @@ fn read_aiff(mut m: Metadata, data: [u8]) fails { Stop } {
                 m.format.sample_rate = .Some(rate)
                 if rate > 0.0 { m.format.duration = .Some(samples / rate) }
                 m.format.codec = .Some(if compressed { compression_name(body) } else { "PCM" })
+                // Despite the name of the format, audio in it can be as it is, in another order of bytes for example.
+                m.format.lossless = .Some(!compressed || is_uncompressed_aiff(latin1(body[18..22])))
             },
             "SSND" => {
                 if (m.format.duration ?? 0.0) > 0.0 { m.format.bitrate = .Some(8.0 * size.to_f64() / (m.format.duration ?? 1.0)) }

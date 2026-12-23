@@ -86,7 +86,11 @@ priv fn read_object(mut m: Metadata, id: u64, body: [u8], place: u64, file_size:
                 if kind == 2 { names.push(name.clone()) }
                 m.format.tracks.push(Track { codec: name, kind: .Some(if kind == 1 { 1 } else { 2 }) })
             }
-            if names.len() > 0 { m.format.codec = .Some(std.text.join(names, "/")) }
+            if names.len() > 0 {
+                let codec = std.text.join(names, "/")
+                m.format.lossless = .Some(codec.contains("Lossless"))
+                m.format.codec = .Some(codec)
+            }
         },
         CONTENT_DESCRIPTION => {
             let sizes = r.take(10)?

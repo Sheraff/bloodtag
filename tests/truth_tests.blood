@@ -137,6 +137,47 @@ test "WMA files have a sample rate and channels" {
     }
 }
 
+test "a FLAC file whose encoder could not go back to write how long it is" {
+    provide { std.sys.Host } {
+        let data = load("truth_piped.flac")?
+        let m = parse(data, "", Options {})?
+        // It ends in silence, so that many frames are in reach, and several in a row have a valid checksum too.
+        assert m.format.duration == .Some(1.5)
+        assert complaint(m) == ""
+        // Whatever comes after the audio, and even without the end of it, the last frame tells.
+        data.push_bytes(b"TAG")
+        data.push_bytes(std.bytes.Bytes.zeroed(125).view_of())
+        assert parse(data, "", Options {})?.format.duration == .Some(1.5)
+        data.truncate(data.len() - 130)
+        assert is_near(parse(data, "", Options {})?.format.duration, 1.5, 0.6)
+    }
+}
+
+test "the bitrate of audio next to other tracks" {
+    provide { std.sys.Host } {
+        let m = read("truth_three_tracks.mp4")?
+        // By ffmpeg, the packets of the first audio track.
+        assert is_near(m.format.bitrate, 32000.0, 6000.0)
+        assert [t.kind for t in m.format.tracks] == [.Some(1), .Some(2), .Some(2)]
+        assert m.format.tracks[0].audio is .None
+        assert is_near(read("truth_video.webm")?.format.bitrate, 24000.0, 6000.0)
+        // Without the option, only what is alone has a bitrate, as that takes one look at the first cluster.
+        assert parse(load("truth_video.webm")?, "", Options {})?.format.bitrate is .None
+        assert is_near(parse(load("opus.webm")?, "", Options {})?.format.bitrate, 24000.0, 6000.0)
+    }
+}
+
+test "what is in an MP4 file" {
+    provide { std.sys.Host } {
+        for (name, codec, lossless) in [("truth_mp3.mp4", "MPEG-1 layer 3", false), ("truth_opus.mp4", "Opus", false),
+            ("truth_flac.mp4", "FLAC", true), ("truth_aac96.m4a", "MPEG-4/AAC", false), ("truth_alac96.m4a", "ALAC", true)] {
+            let m = read(name)?
+            assert m.format.codec == .Some(codec.clone())
+            assert m.format.lossless == .Some(lossless)
+        }
+    }
+}
+
 test "chapters that are stored together" {
     provide { std.sys.Host } {
         let data = load("truth_chapters.m4b")?

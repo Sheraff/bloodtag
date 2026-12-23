@@ -43,6 +43,17 @@ async function packetSize(path) {
 	return sizes.split("\n").reduce((sum, size) => sum + (Number.parseInt(size) || 0), 0)
 }
 
+// How bloodtag names what ffmpeg calls by these names, in the container or the codec, and whether nothing is lost.
+const CODECS = [
+	[/^mp1/, /Layer 1/i, false], [/^mp2/, /Layer 2/i, false], [/^mp3/, /Layer 3/i, false],
+	[/^aac/, /AAC/, false], [/^alac/, /ALAC/, true], [/^flac/, /FLAC/, true], [/^ape/, /Monkey's Audio/, true],
+	[/^vorbis/, /Vorbis/i, false], [/^opus/, /Opus/i, false], [/^speex/, /Speex/, false], [/^e?ac3/, /AC-?3/, false],
+	[/^wma(v1|v2|pro)/, /Windows Media Audio/, false], [/^wmalossless/, /Windows Media Audio.*Lossless/, true],
+	[/^musepack/, /Musepack/, false], [/^dsd/, /DSF|DSDIFF|DSD/, true], [/^wavpack/, /WavPack/i],
+	[/^adpcm/, /ADPCM|IMA/, false], [/^pcm_(mu|a)law/, /[µu]-?law|a-?law|non-PCM \([67]\)/i, false],
+	[/^pcm_f/, /(?<!AD)PCM|float/i, true], [/^pcm/, /(?<!AD)PCM/, true],
+]
+
 /** The year of a date, if there is no doubt about it. */
 function yearOf(date) {
 	const years = [...(date ?? "").matchAll(/(?<!\d)\d{4}(?!\d)/g)].map(([year]) => Number(year)).filter((year) => year >= 1800 && year < 2100)
@@ -81,6 +92,14 @@ async function check(program, path) {
 		const bitrate = (await packetSize(path)) * 8 / decoded
 		if (decoded >= 1 && bitrate > 0) compare("bitrate", format.bitrate, Math.round(bitrate), (got) => near(got, bitrate, 0.05, 2000))
 	}
+
+	const codec = CODECS.find(([name]) => name.test(audio.codec_name))
+	if (codec) {
+		const [, name, lossless] = codec
+		const got = [format.container, format.codec].filter(Boolean).join(", ")
+		compare("codec", got, audio.codec_name, () => name.test(got))
+		if (lossless !== undefined) compare("lossless", format.lossless, lossless, () => format.lossless === lossless)
+	} else unclear.push(`codec: ${audio.codec_name} is not in the list of this program`)
 
 	const rate = Number(audio.sample_rate)
 	const isDsd = audio.codec_name.startsWith("dsd") || format.codec === "DSD"

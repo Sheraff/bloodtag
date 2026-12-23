@@ -61,6 +61,7 @@ if (program === "--expect") {
 	}
 } else {
 	let same = 0
+	let more = 0
 	let total = 0
 	for (const path of paths.flatMap((path) => [...find(path)])) {
 		const want = await expected(path)
@@ -76,7 +77,9 @@ if (program === "--expect") {
 			: ["format", "common", "native"].flatMap((key) => [...differences(want[key], got[key], key)])
 		total++
 		if (found.length === 0) same++
+		// What music-metadata leaves out is no contradiction.
+		else if (found.every((line) => line.startsWith("format.") && line.includes(": music-metadata nothing, "))) more++
 		else console.log(`${path}\n${found.map((line) => `    ${line}\n`).join("")}`)
 	}
-	console.log(`${same} of ${total} files are the same`)
+	console.log(`${same} of ${total} files are the same, ${more} are and have more in format, ${total - same - more} differ`)
 }

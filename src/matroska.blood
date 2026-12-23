@@ -72,6 +72,12 @@ priv struct Segment {
     end: u64 = 0
     /// The number of the track that `format` is about, and whether it is meant to be played by default.
     track: Option<(u64, bool)> = .None
+    tracks: u64 = 0
+    /// The size of what that track has in the blocks that were read, of all clusters, and of the first cluster and what the
+    /// track has in it.
+    payload: u64 = 0
+    clusters: u64 = 0
+    first: Option<(u64, u64)> = .None
     /// Pictures come after tags, wherever they are in the file.
     attachments: Vec<Element> = []
 }
@@ -109,6 +115,7 @@ priv fn read_segment(mut m: Metadata, data: [u8], segment: Element) {
         if (e.id == 0x1f43b675 && (counting || !e.sized)) || (e.id == 0xa0 && counting) { continue }
         r.at = e.to
         match e.id {
+            0x1f43b675 => s.measure(body, m.options.duration),
             0x1549a966 => read_segment_info(mut m, mut s, body),
             0x1654ae6b => {
                 for entry in list_elements(body) { if entry.id == 0xae { read_track(mut m, mut s, entry.body(body)) } }
@@ -126,6 +133,7 @@ priv fn read_segment(mut m: Metadata, data: [u8], segment: Element) {
                 let time = s.cluster.to_i64() + std.bytes.load_i16_be(body, at).to_i64()
                 s.block = std.num.max(time, 0).to_u64()
                 s.end = std.num.max(s.end, s.block)
+                s.payload += s.size_of(body)
             },
             0x9b => { s.end = std.num.max(s.end, s.block + std.num.min(read_uint(body), 1u64 << 48)) },
             _ => {},
@@ -137,6 +145,42 @@ priv fn read_segment(mut m: Metadata, data: [u8], segment: Element) {
         }
     }
     if m.format.duration is .None && s.end > 0 { m.format.duration = .Some(s.end.to_f64() * s.scale.to_f64() / 1e9) }
+    let seconds = m.format.duration ?? 0.0
+    if seconds > 0.0 && s.payload > 0 {
+        m.format.bitrate = .Some(s.payload.to_f64() * 8.0 / seconds)
+    } else if seconds > 0.0 && s.first is .Some(first) {
+        // What is not audio takes about as much of the other clusters as of the first.
+        if first.0 > 0 { m.format.bitrate = .Some(s.clusters.to_f64() * first.1.to_f64() / first.0.to_f64() * 8.0 / seconds) }
+    }
+}
+
+/// Note the size of a cluster. That tells the bitrate of audio that is alone. If there are other tracks, all blocks have to be
+/// looked at, which takes reading the whole file.
+priv fn Segment.measure(mut s: Segment, cluster: [u8], thorough: bool) {
+    if s.track is .None || (s.tracks > 1 && !thorough) { return }
+    s.clusters += cluster.len()
+    if s.tracks == 1 && s.first is .Some(_) { return }
+    let size = 0u64
+    let r = Reader.new(cluster)
+    while r.left() > 0 {
+        let e = read_element(mut r) catch { Stop.End | Stop.Invalid { .. } => { break } }
+        // A group has a block and what there is to say about it.
+        if e.id == 0xa0 { continue }
+        if e.id == 0xa1 || e.id == 0xa3 { size += s.size_of(e.body(cluster)) }
+        r.at = e.to
+    }
+    if s.tracks == 1 { s.first = .Some((cluster.len(), size)) } else { s.payload += size }
+}
+
+/// The size of the audio in a block, if it is of the track that `format` is about.
+priv fn Segment.size_of(s: Segment, block: [u8]) -> u64 {
+    let .Some(track) = s.track else { return 0 }
+    if block.len() == 0 { return 0 }
+    // The number of the track, a time and flags come first.
+    let width = block[0].leading_zeros().to_u64() + 1
+    if width > 8 || width + 3 > block.len() { return 0 }
+    let number = read_uint(block[0..width]) & ((1u64 << (width * 7)) - 1)
+    if number == track.0 { block.len() - width - 3 } else { 0 }
 }
 
 priv fn read_segment_info(mut m: Metadata, mut s: Segment, body: [u8]) {
@@ -184,12 +228,16 @@ priv fn read_track(mut m: Metadata, mut s: Segment, body: [u8]) {
         if better {
             s.track = .Some((number, by_default))
             m.format.codec = .Some(track.codec.clone())
+            let lossless = ["FLAC", "ALAC", "PCM", "TTA", "WAVPACK", "MLP", "TRUEHD"].any { name => track.codec.starts_with(name) }
+            m.format.lossless = .Some(lossless)
             if track.audio is .Some(audio) {
                 m.format.sample_rate = audio.sample_rate
-                if audio.channels is .Some(n) { m.format.channels = .Some(n.to_u64()) }
+                // What is not said is one.
+                m.format.channels = .Some((audio.channels ?? 1).to_u64())
             }
         }
     }
+    s.tracks += 1
     m.format.tracks.push(track)
 }
 

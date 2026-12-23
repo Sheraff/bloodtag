@@ -32,7 +32,7 @@ ReplayGain, MusicBrainz and AcoustID identifiers.
 
 | Option | music-metadata | |
 |---|---|---|
-| `--duration` | `duration` | Read the whole file if that is what it takes to know the duration (MP3 without a Xing header, raw AAC, and WebM recorded by browsers). Without it, the duration of such an MP3 is an estimate from its first frames, or missing |
+| `--duration` | `duration` | Read the whole file if that is what it takes to know the duration (MP3 without a Xing header, raw AAC, and WebM recorded by browsers). It also finds the bitrate of audio next to video in WebM. Without it, the duration of such an MP3 is an estimate from its first frames, or missing |
 | `--skip-covers` | `skipCovers` | Leave out artwork |
 | `--chapters` | `includeChapters` | Include the chapters of audiobooks |
 | `--native` | | Include `native`, the tags under the names they have in the file |
@@ -66,8 +66,8 @@ export async function parseFile(path, { duration = false, skipCovers = false } =
 
 ## Differences from music-metadata
 
-Of the 186 files in music-metadata's test suite, 124 give the same result in every field of `format`, `common` and
-`native`. In the others, bloodtag does better:
+Of the 186 files in music-metadata's test suite, 105 give the same result in every field of `format`, `common` and
+`native`. 21 more only have technical properties that music-metadata leaves out. In the others, bloodtag does better:
 
 - **MP3**: with `--duration`, frames are counted if there is no Xing header. music-metadata takes a file for constant
   bitrate if its first three frames are alike, as they are in silence, and can be off by a factor of four. The bitrate does
@@ -80,16 +80,20 @@ Of the 186 files in music-metadata's test suite, 124 give the same result in eve
   encapsulated objects (`GEOB`) are read correctly. URLs do not end in NULs.
 - **ID3v1**: the end of a long comment is not taken for a track number.
 - **WAV and AIFF**: text that is not ASCII is read as UTF-8 or Latin-1 instead of being garbled.
-- **MP4**: the sample rate and the number of channels are those of the codec, also above 65 kHz and for HE-AAC. QuickTime
+- **More properties**: Matroska, WebM, Monkey's Audio and Speex have a bitrate, WMA a sample rate and a number of channels, and
+  all formats say if they are lossless.
+- **FLAC** files that do not say how long they are, because they were written to a pipe, have a duration and a bitrate.
+- **MP4**: the bitrate is that of the first audio track, without video and other tracks. FLAC, Opus, MP3, Vorbis and PCM in MP4
+  are recognized. The sample rate and the number of channels are those of the codec, also above 65 kHz and for HE-AAC. QuickTime
   files with such sample rates have properties. 64-bit sizes and times work, and fragmented files have a duration. All chapters are found, at the times the file
   gives, and those written by Nero as well.
 - **WAV**: the bitrate of compressed audio is calculated instead of assumed, `lossless` goes by the codec, and 24-bit PCM is
   called that.
 - **Ogg**: the duration is known even if there is junk after the audio, and does not count a last page that was cut off. The
-  bitrate of Opus does not count artwork. Speex files have tags.
+  bitrate is what the file has, not what Vorbis aimed at, and does not count artwork. Speex files have tags.
 - **Matroska and WebM**: files that do not say how long they are, such as recordings made by browsers, have a title, and with
   `--duration` a duration. `--skip-covers` works. Damaged files give what can still be read.
-- **WMA**: there are a sample rate and a number of channels, the title is found in files from ffmpeg, artwork that has a description is not damaged, ratings go from 0 to 1,
+- **WMA**: the title is found in files from ffmpeg, artwork that has a description is not damaged, ratings go from 0 to 1,
   and `compilation` is right.
 - **WavPack** files with more than two channels or an unusual sample rate are described correctly.
 - **Musepack**: values are not listed twice.
