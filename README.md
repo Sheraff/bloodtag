@@ -144,7 +144,8 @@ node ffmpeg.mjs ../../bloodtag /tmp/music-metadata/test/samples
 ```
 
 The second tells what passed from what failed, what ffmpeg cannot decide (files that were cut off, mostly), and what has no
-audio. GitHub runs it on the files in `tests/data`, with everything else, for each push.
+audio. GitHub runs it on the files in `tests/data`, with everything else, for each push, and keeps
+the programs it builds: for Linux on x64 (with AVX2) and arm64, and for macOS on arm64.
 
 ## Library
 
