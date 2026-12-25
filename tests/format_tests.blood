@@ -327,3 +327,15 @@ test "what is not audio is refused" {
         }
     }
 }
+
+test "an Ogg file that ends before its comments" {
+    // One page with one packet: a version, two channels and 44,100 Hz.
+    let data: Vec<u8> = b"OggS\0\x02".to_vec()
+    data.push_bytes(std.Vec.zeroed_u8(20))
+    data.push_bytes([1, 30])
+    data.push_bytes(b"\x01vorbis\0\0\0\0\x02\x44\xac\0\0")
+    data.push_bytes(std.Vec.zeroed_u8(14))
+    for skip_covers in [false, true] {
+        assert parse(data, "", Options { skip_covers })?.warnings == ["the list of comments is cut off"]
+    }
+}
