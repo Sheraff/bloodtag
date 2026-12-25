@@ -27,21 +27,29 @@ priv struct Printer {
 }
 
 /// Bytes of a picture to encode at a time.
-priv const PART: u64 = 24576
+const PART: u64 = 24576
 
-/// Print the text in `p.writer`, with the pictures from `file` in its holes.
-priv fn Printer.flush(mut p: Printer, file: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn write_base64(bytes: [u8], mut chunk: Vec<u8>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if chunk.is_empty() { chunk = std.Vec.zeroed_u8(PART / 3 * 4) }
+    let from = 0u64
+    while from < bytes.len() {
+        let to = std.num.min(from + PART, bytes.len())
+        let size = std.enc.base64_encode_into(bytes[from..to], .Standard, mut chunk)
+        std.sys.Stdio.write_out(chunk[0..size])?
+        from = to
+    }
+}
+
+/// Print the text in `p.writer`, with the pictures from `m` or `file` in its holes.
+priv fn Printer.flush(mut p: Printer, m: Metadata, file: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let at = 0u64
     for hole in p.holes {
         std.sys.Stdio.write_out(p.writer.view_of()[at..hole.at])?
         at = hole.at
-        if p.chunk.is_empty() { p.chunk = std.Vec.zeroed_u8(PART / 3 * 4) }
-        let from = hole.from
-        while from < hole.to {
-            let to = std.num.min(from + PART, hole.to)
-            let size = std.enc.base64_encode_into(file[from..to], .Standard, mut p.chunk)
-            std.sys.Stdio.write_out(p.chunk[0..size])?
-            from = to
+        match hole.source {
+            .InFile { from, to } => write_base64(file[from..to], mut p.chunk)?,
+            .Native(i) => { if m.native[i].value is .Picture(pic) { write_base64(pic.contents.bytes(file), mut p.chunk)? } },
+            .Common { tag, value } => { if m.common.tags[tag].values[value] is .Picture(pic) { write_base64(pic.contents.bytes(file), mut p.chunk)? } },
         }
     }
     std.sys.Stdio.write_out(p.writer.view_of()[at..p.writer.len()])?
@@ -64,7 +72,7 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     }
     m.write_json(mut p.writer, mut p.holes)
     p.writer.newline()
-    p.flush(file)?
+    p.flush(m, file)?
 }
 
 priv fn explain(kind: std.sys.IoKind) -> str {
@@ -122,7 +130,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 p.writer.field_str("error", text)
                 p.writer.end_object()
                 p.writer.newline()
-                p.flush([]) catch { std.sys.IoError { .. } => { return 1 } }
+                std.sys.Stdio.write_out(p.writer.view_of()) catch { std.sys.IoError { .. } => { return 1 } }
                 status = 1
             },
             std.sys.IoError { .. } => { return 1 },
