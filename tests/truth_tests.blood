@@ -287,3 +287,17 @@ test "when tags agree, they complete each other" {
     assert old.common.track.no == .Some(8)
     assert year(old) == 1999
 }
+
+test "MP3 frames in front of damage count" {
+    // 128 kbit/s at 44.1 kHz. What is damaged looks like the start of a frame, but is none.
+    let frame = std.Vec.zeroed_u8(417)
+    frame[0] = 0xff
+    frame[1] = 0xfb
+    frame[2] = 0x90
+    let data: Vec<u8> = []
+    for i in 0..12 {
+        if i == 2 { data.push_bytes([0xff, 0xe0, 0, 0, 0xff, 0xe0, 0, 0]) }
+        data.push_bytes(frame)
+    }
+    assert parse(data, "x.mp3", EVERYTHING)?.format.samples == .Some(12.0 * 1152.0)
+}
