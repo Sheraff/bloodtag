@@ -21,13 +21,12 @@ priv const HELP: str = """
 /// What is used again for each file.
 priv struct Printer {
     writer: std.json.Writer
-    holes: Vec<Hole>
     /// For the base64 of parts of pictures.
     chunk: Vec<u8>
 }
 
 /// Bytes of a picture to encode at a time.
-const PART: u64 = 24576
+priv const PART: u64 = 24576
 
 priv fn write_base64(bytes: [u8], mut chunk: Vec<u8>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if chunk.is_empty() { chunk = std.Vec.zeroed_u8(PART / 3 * 4) }
@@ -40,17 +39,13 @@ priv fn write_base64(bytes: [u8], mut chunk: Vec<u8>) needs { std.sys.Stdio } fa
     }
 }
 
-/// Print the text in `p.writer`, with the pictures from `m` or `file` in its holes.
-priv fn Printer.flush(mut p: Printer, m: Metadata, file: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+/// Fill the holes in the JSON with pictures borrowed from the metadata or the file.
+priv fn Printer.flush(mut p: Printer, file: [u8], holes: [Hole]) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let at = 0u64
-    for hole in p.holes {
+    for hole in holes {
         std.sys.Stdio.write_out(p.writer.view_of()[at..hole.at])?
         at = hole.at
-        match hole.source {
-            .InFile { from, to } => write_base64(file[from..to], mut p.chunk)?,
-            .Native(i) => { if m.native[i].value is .Picture(pic) { write_base64(pic.contents.bytes(file), mut p.chunk)? } },
-            .Common { tag, value } => { if m.common.tags[tag].values[value] is .Picture(pic) { write_base64(pic.contents.bytes(file), mut p.chunk)? } },
-        }
+        write_base64(hole.contents.bytes(file), mut p.chunk)?
     }
     std.sys.Stdio.write_out(p.writer.view_of()[at..p.writer.len()])?
 }
@@ -70,9 +65,11 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
         Stop.End => { fail Problem { text: "the file is cut off" } },
         Stop.Invalid { reason } => { fail Problem { text: reason } },
     }
-    m.write_json(mut p.writer, mut p.holes)
+    // Each hole borrows from this file's metadata.
+    let holes: Vec<Hole> = []
+    m.write_json(mut p.writer, mut holes)
     p.writer.newline()
-    p.flush(m, file)?
+    p.flush(file, holes)?
 }
 
 priv fn explain(kind: std.sys.IoKind) -> str {
@@ -118,10 +115,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 2
     }
     let status = 0u8
-    let p = Printer { writer: std.json.Writer.new(), holes: [], chunk: [] }
+    let p = Printer { writer: std.json.Writer.new(), chunk: [] }
     for path in files {
         p.writer.clear()
-        p.holes.clear()
         p.print(path, options) catch {
             Problem { text } => {
                 std.sys.Stdio.eprintln("bloodtag: ${path.to_str_lossy()}: $text")
