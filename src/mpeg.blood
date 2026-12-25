@@ -174,7 +174,7 @@ fn read_mpeg(mut m: Metadata, r: Reader) fails { Stop } {
         return
     }
     if m.options.duration {
-        let count = count_frames(r.data, if w.frames > 0 { w.start } else { r.at }, end)
+        let count = count_frames(r.data, r.at, end)
         let .Some(h) = count.first else { return }
         describe(mut m, h)
         let samples = count.frames * h.samples()
