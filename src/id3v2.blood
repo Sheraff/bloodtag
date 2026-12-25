@@ -86,7 +86,8 @@ priv fn read_frames(mut m: Metadata, kind: TagKind, version: u8, mut r: Reader, 
             m.warn("${kind.name()}: the last frame is cut off")
             return
         } }
-        for c in std.bytes.of_str(id) {
+        let id_bytes: [u8] = id
+        for c in id_bytes {
             if !is_digit(c) && !std.text.is_ascii_upper(c) {
                 m.warn("${kind.name()}: invalid frame name $id")
                 break
@@ -94,6 +95,16 @@ priv fn read_frames(mut m: Metadata, kind: TagKind, version: u8, mut r: Reader, 
         }
         let place = after(start, r.at)
         let body = r.take_most(size)
+        // Skip destuffing and copying large frames whose contents will not be used.
+        // Every stuffed NUL follows 0xff, so len > 8 guarantees non-empty even after stripping a 4-byte size.
+        let non_empty = if flags.sized { body.len() > (if flags.unsynchronized { 8 } else { 4 }) } else { body.len() > 0 }
+        if non_empty {
+            if (id == "PIC" || id == "APIC") && m.options.skip_covers { continue }
+            if !m.options.native && (id == "GEOB" || id == "MCDI") {
+                if !m.has_kind(kind) { m.format.tag_kinds.push(kind) }
+                continue
+            }
+        }
         let clean: Vec<u8> = []
         if flags.unsynchronized {
             clean = without_stuffing(body)
@@ -199,6 +210,13 @@ priv fn read_frame(mut m: Metadata, kind: TagKind, id: str, data: [u8], place: O
         "UFID" | "PRIV" => {
             f.at = 0
             let owner = f.text(.Latin1)
+            if !m.options.native {
+                let wanted = if id == "UFID" { owner == "http://musicbrainz.org" } else { owner == "AverageLevel" || owner == "PeakValue" }
+                if !wanted {
+                    if !m.has_kind(kind) { m.format.tag_kinds.push(kind) }
+                    return
+                }
+            }
             m.add(kind, id, .Object([
                 field("owner_identifier", .Text(owner)),
                 field(if id == "UFID" { "identifier" } else { "data" }, .Bytes(f.rest().to_vec())),
@@ -314,7 +332,8 @@ fn read_genres(text: str) -> Vec<str> {
 }
 
 priv fn is_number(text: str) -> bool {
-    for c in std.bytes.of_str(text) { if !is_digit(c) { return false } }
+    let bytes: [u8] = text
+    for c in bytes { if !is_digit(c) { return false } }
     text.len() > 0
 }
 
