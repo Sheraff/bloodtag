@@ -13,6 +13,9 @@ fn Encoding.nul(e: Encoding) -> u64 {
 }
 
 fn latin1(data: [u8]) -> str {
+    let high = 0u8
+    for byte in data { high |= byte }
+    if (high & 0x80) == 0 { return std.text.from_utf8_lossy(data) }
     let out = std.bytes.Bytes.with_capacity(data.len())
     for byte in data { let _ = out.push_scalar(byte.to_u32()) }
     out.into_str_lossy()

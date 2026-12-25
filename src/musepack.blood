@@ -52,14 +52,17 @@ fn read_musepack8(mut m: Metadata, start: Reader) fails { Stop } {
     let audio = 0u64
     while r.left() >= 3 {
         let from = r.at
-        let id = latin1(r.take(2)?)
+        let id = r.u16_be()?
         let size = read_varint(mut r)?
         // The name and the size count.
         let used = r.at - from
         if size < used { break }
         let body = Reader.new(r.take_most(size - used))
         match id {
-            "SH" => {
+            // AP
+            0x4150 => { audio += body.left() },
+            // SH
+            0x5348 => {
                 // A checksum and the version.
                 body.skip(5)
                 let samples = read_varint(mut body)?.to_f64()
@@ -73,8 +76,8 @@ fn read_musepack8(mut m: Metadata, start: Reader) fails { Stop } {
                     if samples > 0.0 { m.format.duration = .Some(samples / MUSEPACK_RATES[rate].to_f64()) }
                 }
             },
-            "AP" => { audio += body.left() },
-            "SE" => { break },
+            // SE
+            0x5345 => { break },
             _ => {},
         }
     }
