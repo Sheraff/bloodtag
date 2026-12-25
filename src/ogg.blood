@@ -30,18 +30,16 @@ priv fn read_page(data: [u8], at: u64) -> Option<Page> {
     })
 }
 
-/// The first two packets of a stream: what it is, and comments.
+/// The first two packets of a stream: what it is, and where the pieces of its comments lie in the file.
 priv struct Head {
     first: Vec<u8> = []
-    comments: Vec<u8> = []
+    parts: Vec<(u64, u64)> = []
     /// Where the audio starts.
     end: u64 = 0
 }
 
 priv fn read_head(data: [u8], serial: u32) -> Head {
     let head = Head {}
-    // Where the parts of the comments are. Artwork makes them large, so find them all before copying any.
-    let parts: Vec<(u64, u64)> = []
     let packets = 0u64
     let at = 0u64
     while packets < 2 {
@@ -55,19 +53,136 @@ priv fn read_head(data: [u8], serial: u32) -> Head {
             to += length.to_u64()
             // A packet ends with a segment that is not full.
             if length == 255 { continue }
-            if packets == 0 { head.first.push_bytes(data[from..to]) } else { parts.push((from, to)) }
+            if packets == 0 { head.first.push_bytes(data[from..to]) } else { head.parts.push((from, to)) }
             from = to
             packets += 1
             if packets == 2 { break }
         }
-        if from < to { if packets == 0 { head.first.push_bytes(data[from..to]) } else { parts.push((from, to)) } }
+        if from < to { if packets == 0 { head.first.push_bytes(data[from..to]) } else { head.parts.push((from, to)) } }
     }
-    let size = 0u64
-    for part in parts { size += part.1 - part.0 }
-    head.comments = Vec.with_capacity<u8>(size)
-    for part in parts { head.comments.push_bytes(data[part.0..part.1]) }
     head.end = std.num.min(at, data.len())
     head
+}
+
+/// A cursor over a packet split across Ogg pages, so large skipped covers do not need to be copied.
+priv struct Parts {
+    data: [u8]
+    parts: [(u64, u64)]
+    part: u64 = 0
+    at: u64 = 0
+    left: u64 = 0
+}
+
+priv fn Parts.new(data: [u8], parts: [(u64, u64)]) -> Parts {
+    let total = 0u64
+    for p in parts { total += p.1 - p.0 }
+    Parts { data, parts, left: total }
+}
+
+priv fn Parts.skip(mut s: Parts, n: u64) fails { Stop } {
+    if n > s.left { fail Stop.End }
+    s.left -= n
+    let rem = n
+    while rem > 0 {
+        let (from, to) = s.parts[s.part]
+        let avail = to - from - s.at
+        if rem < avail {
+            s.at += rem
+            return
+        }
+        rem -= avail
+        s.part += 1
+        s.at = 0
+    }
+}
+
+priv fn Parts.read_into(mut s: Parts, n: u64, mut out: Vec<u8>) fails { Stop } {
+    if n > s.left { fail Stop.End }
+    s.left -= n
+    let rem = n
+    while rem > 0 {
+        let (from, to) = s.parts[s.part]
+        let avail = to - from - s.at
+        let take = std.num.min(rem, avail)
+        out.push_bytes(s.data[from + s.at..from + s.at + take])
+        s.at += take
+        rem -= take
+        if s.at == to - from {
+            s.part += 1
+            s.at = 0
+        }
+    }
+}
+
+priv fn Parts.u32_le(mut s: Parts) -> u32 fails { Stop } {
+    let buf: Vec<u8> = []
+    s.read_into(4, mut buf)?
+    std.bytes.load_u32_le(buf, 0)
+}
+
+priv fn is_picture_prefix(head: [u8]) -> bool {
+    let want = b"METADATA_BLOCK_PICTURE="
+    if head.len() < want.len() { return false }
+    for i in 0..want.len() {
+        let c = head[i]
+        let up = if c >= 'a' && c <= 'z' { c - 32 } else { c }
+        if up != want[i] { return false }
+    }
+    true
+}
+
+/// Read Vorbis comments from a packet spread over `parts`, skipping `prefix` bytes (and requiring `magic` if non-empty).
+priv fn read_ogg_comments(mut m: Metadata, data: [u8], parts: [(u64, u64)], prefix: u64, magic: [u8]) {
+    if parts.is_empty() { return }
+    // Common case: the comment packet fits in one page, so no copy is needed.
+    if parts.len() == 1 {
+        let slice = data[parts[0].0..parts[0].1]
+        if magic.len() > 0 && (slice.len() < magic.len() || slice[0..magic.len()] != magic) { return }
+        read_comments(mut m, mut Reader.new(slice[std.num.min(prefix, slice.len())..slice.len()]))
+        return
+    }
+    if !m.options.skip_covers {
+        let size = 0u64
+        for part in parts { size += part.1 - part.0 }
+        let whole = Vec.with_capacity<u8>(size)
+        for part in parts { whole.push_bytes(data[part.0..part.1]) }
+        if magic.len() > 0 && (whole.len() < magic.len() || whole[0..magic.len()] != magic) { return }
+        read_comments(mut m, mut Reader.new(whole[std.num.min(prefix, whole.len())..whole.len()]))
+        return
+    }
+    let s = Parts.new(data, parts)
+    if magic.len() > 0 && s.left < magic.len() { return }
+    try {
+        if magic.len() > 0 {
+            let head: Vec<u8> = []
+            s.read_into(magic.len(), mut head)?
+            if head != magic { return }
+            if prefix > magic.len() { s.skip(prefix - magic.len())? }
+        } else if prefix > 0 {
+            s.skip(std.num.min(prefix, s.left))?
+        }
+        let vendor = s.u32_le()?.to_u64()
+        s.skip(vendor)?
+        let buf: Vec<u8> = []
+        for _ in 0..s.u32_le()? {
+            let size = s.u32_le()?.to_u64()
+            if size > s.left { fail Stop.End }
+            buf.clear()
+            let head_len = std.num.min(size, 23)
+            s.read_into(head_len, mut buf)?
+            if is_picture_prefix(buf) {
+                s.skip(size - head_len)?
+                continue
+            }
+            s.read_into(size - head_len, mut buf)?
+            let at = std.bytes.find_byte(buf, 0, buf.len(), '=')
+            if at == buf.len() { continue }
+            let name = std.text.upper(std.text.from_utf8_lossy(buf[0..at]))
+            m.add(.Vorbis, name, .Text(std.text.from_utf8_lossy(buf[at + 1..buf.len()])))
+        }
+    } catch {
+        Stop.End | Stop.Invalid { .. } => { m.warn("the list of comments is cut off") },
+    }
 }
 
 /// The number of samples in the stream `serial`, which is in the last page that has it.
@@ -77,13 +192,14 @@ priv fn last_granule(data: [u8], serial: u32, from: u64) -> Option<u64> {
     let start = std.num.max(near, from)
     loop (start: u64 = start) {
         let found: Option<u64> = .None
-        let foreign = false
+        let chained = false
         let at = start
         loop {
             at = std.bytes.find(data, at, data.len(), "OggS")
             if at >= data.len() { break }
             if read_page(data, at) is .Some(page) {
-                if page.serial != serial { foreign = true }
+                // A new stream starting near the end means chained songs; fall back to scanning from the start.
+                if (page.flags & 2) != 0 { chained = true }
                 // Cut off: its audio is not there either.
                 if page.end > data.len() { break }
                 if page.serial == serial && page.granule != std.u64.MAX { found = .Some(page.granule) }
@@ -94,7 +210,7 @@ priv fn last_granule(data: [u8], serial: u32, from: u64) -> Option<u64> {
                 at += 4
             }
         }
-        if (found is .Some(_) && !foreign) || start <= from { break found }
+        if (found is .Some(_) && !chained) || start <= from { break found }
         continue(from)
     }
 }
@@ -113,13 +229,13 @@ fn read_ogg(mut m: Metadata, data: [u8]) fails { Stop } {
         let head = read_head(data, page.serial)
         if starts_with(head.first, "\u{1}vorbis") {
             read_vorbis(mut m, head.first)?
-            read_comments(mut m, mut Reader.new(head.comments[std.num.min(7u64, head.comments.len())..head.comments.len()]))
+            read_ogg_comments(mut m, data, head.parts, 7, [])
         } else if starts_with(head.first, "OpusHead") {
             read_opus(mut m, data, head, page.serial)?
             return
         } else if starts_with(head.first, "Speex   ") {
             read_speex(mut m, head.first)?
-            read_comments(mut m, mut Reader.new(head.comments))
+            read_ogg_comments(mut m, data, head.parts, 0, [])
         } else {
             if head.first.len() >= 40 && head.first[0] == 0x80 && head.first[1..7] == b"theora" { video = .Some(move head) }
             continue
@@ -156,9 +272,7 @@ priv fn read_opus(mut m: Metadata, data: [u8], head: Head, serial: u32) fails { 
     m.format.channels = .Some(head.first[9].to_u64())
     // Of what was encoded. Opus itself always counts 48,000 samples per second.
     m.format.sample_rate = .Some(std.bytes.load_u32_le(head.first, 12).to_f64())
-    if starts_with(head.comments, "OpusTags") {
-        read_comments(mut m, mut Reader.new(head.comments[8..head.comments.len()]))
-    }
+    read_ogg_comments(mut m, data, head.parts, 8, b"OpusTags")
     let .Some(end) = last_granule(data, serial, head.end) else { return }
     let skipped = std.bytes.load_u16_le(head.first, 10).to_u64()
     let samples = if end > skipped { (end - skipped).to_f64() } else { 0.0 }
