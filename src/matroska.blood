@@ -33,16 +33,12 @@ priv fn read_element(mut r: Reader) -> Element fails { Stop } {
 
 priv fn Element.body(e: Element, data: [u8]) -> [u8] { data[e.from..e.to] }
 
-/// The elements in `data`, as far as they make sense.
-priv fn list_elements(data: [u8]) -> Vec<Element> {
-    let found: Vec<Element> = []
-    let r = Reader.new(data)
-    while r.left() > 0 {
-        let e = read_element(mut r) catch { Stop.End | Stop.Invalid { .. } => { break } }
-        r.at = e.to
-        found.push(e)
-    }
-    found
+/// The next element in `r`, advancing `r` past it.
+priv fn next_element(mut r: Reader) -> Option<Element> {
+    if r.left() == 0 { return .None }
+    let e = read_element(mut r) catch { Stop.End | Stop.Invalid { .. } => { return .None } }
+    r.at = e.to
+    .Some(e)
 }
 
 priv fn read_uint(data: [u8]) -> u64 {
@@ -86,7 +82,9 @@ fn read_matroska(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     let header = read_element(mut r)?
     let kind = "matroska"
-    for e in list_elements(header.body(data)) { if e.id == 0x4282 { kind = read_text(e.body(header.body(data))) } }
+    let head = header.body(data)
+    let hr = Reader.new(head)
+    while next_element(mut hr) is .Some(e) { if e.id == 0x4282 { kind = read_text(e.body(head)) } }
     m.format.container = .Some("EBML/$kind")
     r.at = header.to
     let found = false
@@ -118,29 +116,37 @@ priv fn read_segment(mut m: Metadata, data: [u8], segment: Element) {
             0x1f43b675 => s.measure(body, m.options.duration),
             0x1549a966 => read_segment_info(mut m, mut s, body),
             0x1654ae6b => {
-                for entry in list_elements(body) { if entry.id == 0xae { read_track(mut m, mut s, entry.body(body)) } }
+                let tr = Reader.new(body)
+                while next_element(mut tr) is .Some(entry) { if entry.id == 0xae { read_track(mut m, mut s, entry.body(body)) } }
             },
             0x1254c367 => {
-                for tag in list_elements(body) { if tag.id == 0x7373 { read_tag(mut m, tag.body(body)) } }
+                let gr = Reader.new(body)
+                while next_element(mut gr) is .Some(tag) { if tag.id == 0x7373 { read_tag(mut m, tag.body(body)) } }
             },
             0x1941a469 => { s.attachments.push(e) },
             0xe7 => { s.cluster = std.num.min(read_uint(body), 1u64 << 48) },
             // A block starts with the number of its track and a time relative to the cluster.
             0xa1 | 0xa3 => {
                 if body.len() == 0 { continue }
-                let at = body[0].leading_zeros().to_u64() + 1
-                if at + 2 > body.len() { continue }
-                let time = s.cluster.to_i64() + std.bytes.load_i16_be(body, at).to_i64()
+                let width = body[0].leading_zeros().to_u64() + 1
+                if width + 2 > body.len() { continue }
+                let time = s.cluster.to_i64() + std.bytes.load_i16_be(body, width).to_i64()
                 s.block = std.num.max(time, 0).to_u64()
                 s.end = std.num.max(s.end, s.block)
-                s.payload += s.size_of(body)
+                if width <= 8 && width + 3 <= body.len() {
+                    if s.track is .Some(track) {
+                        let number = read_uint(body[0..width]) & ((1u64 << (width * 7)) - 1)
+                        if number == track.0 { s.payload += body.len() - width - 3 }
+                    }
+                }
             },
             0x9b => { s.end = std.num.max(s.end, s.block + std.num.min(read_uint(body), 1u64 << 48)) },
             _ => {},
         }
     }
     for e in s.attachments {
-        for file in list_elements(e.body(data)) {
+        let ar = Reader.new(e.body(data))
+        while next_element(mut ar) is .Some(file) {
             if file.id == 0x61a7 { read_attachment(mut m, data[e.from + file.from..e.from + file.to], e.from + file.from) }
         }
     }
@@ -186,7 +192,8 @@ priv fn Segment.size_of(s: Segment, block: [u8]) -> u64 {
 priv fn read_segment_info(mut m: Metadata, mut s: Segment, body: [u8]) {
     let duration: Option<f64> = .None
     let title = ""
-    for e in list_elements(body) {
+    let r = Reader.new(body)
+    while next_element(mut r) is .Some(e) {
         match e.id {
             0x2ad7b1 => { if read_uint(e.body(body)) > 0 { s.scale = read_uint(e.body(body)) } },
             0x4489 => { duration = read_float(e.body(body)) },
@@ -202,7 +209,8 @@ priv fn read_track(mut m: Metadata, mut s: Segment, body: [u8]) {
     let track = Track { codec: "" }
     let number = 0u64
     let by_default = true
-    for e in list_elements(body) {
+    let r = Reader.new(body)
+    while next_element(mut r) is .Some(e) {
         let data = e.body(body)
         match e.id {
             0xd7 => { number = read_uint(data) },
@@ -246,7 +254,8 @@ priv fn short_codec(id: str) -> str { if id.starts_with("A_") || id.starts_with(
 
 priv fn read_track_audio(body: [u8]) -> TrackAudio {
     let audio = TrackAudio {}
-    for e in list_elements(body) {
+    let r = Reader.new(body)
+    while next_element(mut r) is .Some(e) {
         let data = e.body(body)
         match e.id {
             0xb5 => { audio.sample_rate = read_float(data) },
@@ -261,7 +270,8 @@ priv fn read_track_audio(body: [u8]) -> TrackAudio {
 
 priv fn read_video(body: [u8]) -> Value {
     let fields: Vec<Field> = []
-    for e in list_elements(body) {
+    let r = Reader.new(body)
+    while next_element(mut r) is .Some(e) {
         let number = read_uint(e.body(body)).to_i64()
         match e.id {
             0x9a => { fields.push(field("flagInterlaced", .Bool(number == 1))) },
@@ -293,23 +303,26 @@ priv fn target_name(level: u64) -> str {
 
 priv fn read_tag(mut m: Metadata, body: [u8]) {
     let target = "track"
-    let parts = list_elements(body)
-    for e in parts {
+    let r = Reader.new(body)
+    while next_element(mut r) is .Some(e) {
         if e.id != 0x63c0 { continue }
         let about = e.body(body)
         let level = 0u64
-        for part in list_elements(about) {
+        let ar = Reader.new(about)
+        while next_element(mut ar) is .Some(part) {
             if part.id == 0x68ca { level = read_uint(part.body(about)) }
             if part.id == 0x63ca && part.to > part.from { target = read_text(part.body(about)) }
         }
         if level > 0 { target = target_name(level) }
     }
-    for e in parts {
+    let sr = Reader.new(body)
+    while next_element(mut sr) is .Some(e) {
         if e.id != 0x67c8 { continue }
         let tag = e.body(body)
         let name = ""
         let value: Value = .Null
-        for part in list_elements(tag) {
+        let tr = Reader.new(tag)
+        while next_element(mut tr) is .Some(part) {
             let data = part.body(tag)
             match part.id {
                 0x45a3 => { name = read_text(data) },
@@ -331,7 +344,8 @@ priv fn read_attachment(mut m: Metadata, body: [u8], place: u64) {
     let description: Option<str> = .None
     let at = 0u64
     let contents: [u8] = []
-    for e in list_elements(body) {
+    let r = Reader.new(body)
+    while next_element(mut r) is .Some(e) {
         let data = e.body(body)
         match e.id {
             0x467e => { description = .Some(read_text(data)) },
