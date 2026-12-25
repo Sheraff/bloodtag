@@ -174,7 +174,7 @@ fn read_mpeg(mut m: Metadata, r: Reader) fails { Stop } {
         return
     }
     if m.options.duration {
-        let count = count_frames(r.data, r.at, end)
+        let count = count_frames(r.data, if w.frames > 0 { w.start } else { r.at }, end)
         let .Some(h) = count.first else { return }
         describe(mut m, h)
         let samples = count.frames * h.samples()
@@ -202,40 +202,122 @@ priv struct Count {
     constant: bool = true
 }
 
+/// Fast frame matcher once the stream's first frame is known.
+@derive(Copy)
+priv struct Stream {
+    mask: u32
+    expected: u32
+    aac: bool
+    first_bitrate: u64
+    pad: u64
+    /// Unpadded MPEG frame size for each 4-bit bitrate index (0 for invalid indices 0 and 15).
+    sizes: [u64; 16]
+}
+
+priv fn Stream.new(h: FrameHeader, word: u32) -> Stream {
+    let aac = h.layer == 0
+    let mask: u32 = if aac { 0xfffe3c00 } else { 0xfffe0c00 }
+    let sizes = [0u64; 16]
+    if !aac {
+        let row = (if h.version == .V1 { h.layer - 1 } else { h.layer + 2 }) * 15
+        let samples = h.samples()
+        for i in 1u64..15 {
+            let bitrate = BITRATES[row + i] * 1000
+            sizes[i] = if h.layer == 1 { 12 * bitrate / h.sample_rate * 4 } else { samples * bitrate / 8 / h.sample_rate }
+        }
+    }
+    Stream {
+        mask
+        expected: word & mask
+        aac
+        first_bitrate: ((word >> 12) & 15).to_u64()
+        pad: if h.layer == 1 { 4 } else { 1 }
+        sizes
+    }
+}
+
+priv fn Stream.matches(s: Stream, word: u32) -> bool {
+    if (word & s.mask) != s.expected { return false }
+    if s.aac { ((word >> 6) & 7) != 0 } else { s.sizes[((word >> 12) & 15).to_u64()] > 0 }
+}
+
 /// Count the frames from `from` until `to`. What is not audio is skipped: a frame counts if it is like the first, and follows
 /// another or is followed by one.
 priv fn count_frames(data: [u8], from: u64, to: u64) -> Count {
     let c = Count {}
+    let stream: Option<Stream> = .None
     let at = from
     let in_step = false
     while at + 7 <= to {
+        // Steady state: follow consecutive frames of the known stream without re-decoding headers or dividing.
+        if in_step && stream is .Some(s) {
+            let word = std.bytes.load_u32_be(data, at)
+            if s.matches(word) {
+                while at + 7 <= to {
+                    let rate = ((word >> 12) & 15).to_u64()
+                    let size = if s.aac {
+                        aac_frame_size(data, at)
+                    } else {
+                        s.sizes[rate] + (if ((word >> 9) & 1) != 0 { s.pad } else { 0 })
+                    }
+                    if size < 7 || size > to - at {
+                        if !s.aac && size > to - at {
+                            // Players play what there is of the last frame.
+                            c.frames += 1
+                            c.size += to - at
+                            return c
+                        }
+                        break
+                    }
+                    if !s.aac && rate != s.first_bitrate { c.constant = false }
+                    c.frames += 1
+                    c.size += size
+                    let next = at + size
+                    if next == to { return c }
+                    if next + 4 <= to {
+                        let next_word = std.bytes.load_u32_be(data, next)
+                        if s.matches(next_word) {
+                            at = next
+                            word = next_word
+                            continue
+                        }
+                    }
+                    // Nothing follows: do not trust its size either.
+                    at += 4
+                    in_step = false
+                    break
+                }
+            }
+            if at + 7 > to { break }
+            if in_step {
+                at += 1
+                in_step = false
+            }
+            continue
+        }
         if data[at] != 0xff {
             at = std.bytes.find_byte(data, at, to, 0xff)
-            in_step = false
             continue
         }
         if frame_at(data, at, to) is .Some(found) {
             let (h, size) = found
             let known = if c.first is .Some(first) { h.is_like(first) } else { true }
             let followed = is_followed(data, at + size, to, h)
-            if known && (in_step || followed) {
-                if c.first is .Some(first) { if first.bitrate != h.bitrate { c.constant = false } } else { c.first = .Some(h) }
+            if known && followed {
+                if c.first is .Some(first) {
+                    if first.bitrate != h.bitrate { c.constant = false }
+                } else {
+                    c.first = .Some(h)
+                    stream = .Some(Stream.new(h, std.bytes.load_u32_be(data, at)))
+                }
                 c.frames += 1
                 c.size += size
-                // If nothing follows, do not trust its size either.
-                at += if followed { size } else { 4 }
-                in_step = followed
+                at += size
+                in_step = true
                 continue
             }
         }
-        if in_step && is_cut_off(data, at, to, c.first) {
-            // Players play what there is of the last frame.
-            c.frames += 1
-            c.size += to - at
-            break
-        }
         at += 1
-        in_step = false
     }
     c
 }
@@ -247,13 +329,6 @@ priv fn frame_at(data: [u8], at: u64, to: u64) -> Option<(FrameHeader, u64)> {
     let size = if h.layer == 0 { aac_frame_size(data, at) } else { h.size() }
     if size < 7 || size > to - at { return .None }
     .Some((h, size))
-}
-
-/// Whether the frame at `at` is like `first`, but goes on after the end.
-priv fn is_cut_off(data: [u8], at: u64, to: u64, first: Option<FrameHeader>) -> bool {
-    let .Some(like) = first else { return false }
-    let .Some(h) = read_header(data, at) else { return false }
-    h.layer != 0 && h.is_like(like) && h.size() > to - at
 }
 
 priv fn is_followed(data: [u8], at: u64, to: u64, h: FrameHeader) -> bool {
