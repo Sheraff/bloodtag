@@ -105,22 +105,7 @@ priv fn read_frames(mut m: Metadata, kind: TagKind, version: u8, mut r: Reader, 
                 continue
             }
         }
-        let clean: Vec<u8> = []
-        if flags.unsynchronized {
-            clean = without_stuffing(body)
-            body = clean
-            place = .None
-        }
-        // The size without stuffing or compression.
-        if flags.sized {
-            body = body[std.num.min(4u64, body.len())..body.len()]
-            place = after(place, 4)
-        }
-        if body.len() == 0 {
-            m.warn("${kind.name()}: frame $id is empty")
-            continue
-        }
-        read_frame(mut m, kind, id, body, place)
+        read_frame(mut m, kind, id, body, place, flags)
     }
 }
 
@@ -148,7 +133,25 @@ priv fn Fields.skip(mut f: Fields, n: u64) { f.at = std.num.min(f.at + n, f.data
 
 fn field(key: str, move value: Value) -> Field { Field { key: key.clone(), value } }
 
-priv fn read_frame(mut m: Metadata, kind: TagKind, id: str, data: [u8], place: Option<u64>) {
+priv fn read_frame(mut m: Metadata, kind: TagKind, id: str, body: [u8], start: Option<u64>, flags: FrameFlags) {
+    let data = body
+    let place = start
+    let clean: Vec<u8> = []
+    if flags.unsynchronized {
+        clean = without_stuffing(body)
+        data = clean
+        place = .None
+    }
+    // The size without stuffing or compression.
+    if flags.sized {
+        data = data[std.num.min(4u64, data.len())..data.len()]
+        place = after(place, 4)
+    }
+    if data.is_empty() {
+        m.warn("${kind.name()}: frame $id is empty")
+        return
+    }
+
     let encoding: Encoding = match data[0] {
         0 => .Latin1,
         1 => .Utf16,
@@ -176,7 +179,15 @@ priv fn read_frame(mut m: Metadata, kind: TagKind, id: str, data: [u8], place: O
             let role = picture_role(f.rest()[0].to_u64())
             f.skip(1)
             let description = f.text(encoding)
-            let picture = Picture.new(format, f.rest(), after(place, f.at))
+            // The cleaned frame already owns the image. Drop the header and keep its buffer.
+            let picture = if flags.unsynchronized {
+                let header = clean.len() - f.rest().len()
+                let p = Picture.new(format, f.rest(), .Some(header))
+                clean.consume(header)
+                Picture { contents: .Copied(move clean), ..p }
+            } else {
+                Picture.new(format, f.rest(), after(place, f.at))
+            }
             m.add(kind, id, .Picture(Picture { role, description: .Some(description), ..picture }))
         },
         "CNT" | "PCNT" => {
