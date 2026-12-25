@@ -133,7 +133,6 @@ priv fn is_picture_prefix(head: [u8]) -> bool {
 
 /// Read Vorbis comments from a packet spread over `parts`, skipping `prefix` bytes (and requiring `magic` if non-empty).
 priv fn read_ogg_comments(mut m: Metadata, data: [u8], parts: [(u64, u64)], prefix: u64, magic: [u8]) {
-    if parts.is_empty() { return }
     // Common case: the comment packet fits in one page, so no copy is needed.
     if parts.len() == 1 {
         let slice = data[parts[0].0..parts[0].1]
