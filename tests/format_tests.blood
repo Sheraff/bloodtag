@@ -97,6 +97,23 @@ priv fn cover(m: Metadata, file: [u8]) -> Vec<u8> {
     []
 }
 
+test "an unsynchronized ID3v2.4 picture excludes its size and description" {
+    // The four-byte size is optional. The picture contains both a stuffed NUL and a real one.
+    for sized in [false, true] {
+        let body: Vec<u8> = []
+        if sized { body.push_u32_be(23) }
+        body.push_bytes(b"\0image/png\0\x03Front\0a\xff\0\0b\xff\0")
+        let data = id3(4, 0, [("APIC", body), ("TIT2", [3, 'T'])])
+        // Unsynchronization, with or without a data length indicator.
+        data[19] = if sized { 3 } else { 2 }
+        let m = parse(data, "", Options { native: true })?
+        assert cover(m, data) == b"a\xff\0b\xff".to_vec()
+        assert text(m, "title") == "T"
+        assert m.to_json(data).contains("\"description\":\"Front\"")
+        assert parse(data, "", Options { skip_covers: true })?.common.find("picture") is .None
+    }
+}
+
 test "artwork stays in the file, unless NULs are stuffed into it" {
     // No encoding, a MIME type, the front, no description, and data with a 0xff in it.
     let body: Vec<u8> = b"\0image/png\0\x03\0ab\xffcd".to_vec()
