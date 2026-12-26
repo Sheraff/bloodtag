@@ -4,7 +4,7 @@ namespace bloodtag
 /// Read a file whose ID3v2 tag, if it has one, has been read.
 priv fn read_flac(mut m: Metadata, start: Reader) fails { Stop } {
     let r = start
-    if !r.sees("fLaC") { fail Stop.Invalid { reason: "not a FLAC file" } }
+    if !r.sees("fLaC") { fail .Invalid { reason: "not a FLAC file" } }
     r.skip(4)
     let info = StreamInfo { block_size: 0, largest_frame: 0, samples: 0, rate: 0 }
     loop {
@@ -135,7 +135,7 @@ priv fn checksum(data: [u8]) -> u8 {
 }
 
 priv fn read_stream_info(mut m: Metadata, block: [u8]) -> StreamInfo fails { Stop } {
-    if block.len() != 34 { fail Stop.Invalid { reason: "FLAC stream info has the wrong size" } }
+    if block.len() != 34 { fail .Invalid { reason: "FLAC stream info has the wrong size" } }
     // 20 bits of sample rate, 3 of channels, 5 of sample size, and 36 of samples.
     let bits = std.bytes.load_u64_be(block, 10)
     let rate = (bits >> 44).to_f64()

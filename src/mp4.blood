@@ -284,7 +284,7 @@ priv fn read_atom(mut m: Metadata, mut movie: Movie, name: str, body: [u8], plac
             r.skip(4)
             for i in 0..r.u32_be()? {
                 let size = r.u32_be()?.to_u64()
-                if size < 4 { fail Stop.End }
+                if size < 4 { fail .End }
                 let entry = r.take(size - 4)?
                 if entry.len() < 12 { continue }
                 let format = latin1(entry[0..4])

@@ -80,7 +80,7 @@ priv fn Parts.new(data: [u8], parts: [(u64, u64)]) -> Parts {
 }
 
 priv fn Parts.skip(mut s: Parts, n: u64) fails { Stop } {
-    if n > s.left { fail Stop.End }
+    if n > s.left { fail .End }
     s.left -= n
     let rem = n
     while rem > 0 {
@@ -97,7 +97,7 @@ priv fn Parts.skip(mut s: Parts, n: u64) fails { Stop } {
 }
 
 priv fn Parts.read_into(mut s: Parts, n: u64, mut out: Vec<u8>) fails { Stop } {
-    if n > s.left { fail Stop.End }
+    if n > s.left { fail .End }
     s.left -= n
     let rem = n
     while rem > 0 {
@@ -252,13 +252,13 @@ priv fn read_ogg(mut m: Metadata, data: [u8]) fails { Stop } {
         }
         return
     }
-    let .Some(head) = move video else { fail Stop.Invalid { reason: "no known audio codec in this Ogg file" } }
+    let .Some(head) = move video else { fail .Invalid { reason: "no known audio codec in this Ogg file" } }
     m.format.codec = .Some("Theora")
     m.format.bitrate = .Some(std.bytes.load_u24_be(head.first, 37).to_f64())
 }
 
 priv fn read_vorbis(mut m: Metadata, packet: [u8]) fails { Stop } {
-    if packet.len() < 30 { fail Stop.End }
+    if packet.len() < 30 { fail .End }
     m.format.codec = .Some("Vorbis I")
     m.format.channels = .Some(packet[11].to_u64())
     m.format.sample_rate = .Some(std.bytes.load_u32_le(packet, 12).to_f64())
@@ -266,7 +266,7 @@ priv fn read_vorbis(mut m: Metadata, packet: [u8]) fails { Stop } {
 }
 
 priv fn read_opus(mut m: Metadata, data: [u8], head: Head, serial: u32) fails { Stop } {
-    if head.first.len() < 19 { fail Stop.End }
+    if head.first.len() < 19 { fail .End }
     m.format.codec = .Some("Opus")
     m.format.channels = .Some(head.first[9].to_u64())
     // Of what was encoded. Opus itself always counts 48,000 samples per second.
@@ -281,7 +281,7 @@ priv fn read_opus(mut m: Metadata, data: [u8], head: Head, serial: u32) fails { 
 }
 
 priv fn read_speex(mut m: Metadata, packet: [u8]) fails { Stop } {
-    if packet.len() < 80 { fail Stop.End }
+    if packet.len() < 80 { fail .End }
     m.format.codec = .Some("Speex ${latin1(until_nul(packet[8..28]))}")
     m.format.channels = .Some(std.bytes.load_u32_le(packet, 48).to_u64())
     m.format.sample_rate = .Some(std.bytes.load_u32_le(packet, 36).to_f64())

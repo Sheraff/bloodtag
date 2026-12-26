@@ -45,7 +45,7 @@ priv fn read_wave(mut m: Metadata, data: [u8]) fails { Stop } {
         let body = r.take_chunk(size)
         match id {
             "fmt " => {
-                if body.len() < 16 { fail Stop.Invalid { reason: "the WAVE format is cut off" } }
+                if body.len() < 16 { fail .Invalid { reason: "the WAVE format is cut off" } }
                 rate = std.bytes.load_u32_le(body, 4).to_f64()
                 block = std.bytes.load_u16_le(body, 12).to_u64()
                 bytes_per_second = std.bytes.load_u32_le(body, 8).to_u64()
@@ -153,7 +153,7 @@ priv fn read_aiff(mut m: Metadata, data: [u8]) fails { Stop } {
         let body = r.take_chunk(size)
         match id {
             "COMM" => {
-                if body.len() < (if compressed { 22 } else { 18 }) { fail Stop.Invalid { reason: "the AIFF format is cut off" } }
+                if body.len() < (if compressed { 22 } else { 18 }) { fail .Invalid { reason: "the AIFF format is cut off" } }
                 let samples = std.bytes.load_u32_be(body, 2).to_f64()
                 let rate = extended_float(body, 8)
                 m.format.channels = .Some(std.bytes.load_u16_be(body, 0).to_u64())

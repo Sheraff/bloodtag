@@ -16,12 +16,12 @@ priv fn read_element(mut r: Reader) -> Element fails { Stop } {
     // The number of leading zero bits tells how many bytes follow the first.
     let first = r.peek()?
     let id_size = first.leading_zeros().to_u64() + 1
-    if id_size > 4 { fail Stop.Invalid { reason: "damaged Matroska element" } }
+    if id_size > 4 { fail .Invalid { reason: "damaged Matroska element" } }
     let id = 0u32
     for byte in r.take(id_size)? { id = (id << 8) | byte.to_u32() }
     let lead = r.peek()?
     let width = lead.leading_zeros().to_u64() + 1
-    if width > 8 { fail Stop.Invalid { reason: "damaged Matroska element" } }
+    if width > 8 { fail .Invalid { reason: "damaged Matroska element" } }
     let size = 0u64
     for byte in r.take(width)? { size = (size << 8) | byte.to_u64() }
     let limit = 1u64 << (width * 7)
@@ -96,7 +96,7 @@ priv fn read_matroska(mut m: Metadata, data: [u8]) fails { Stop } {
         }
         r.at = e.to
     }
-    if !found { fail Stop.End }
+    if !found { fail .End }
 }
 
 priv fn read_segment(mut m: Metadata, data: [u8], segment: Element) {

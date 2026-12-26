@@ -8,7 +8,7 @@ priv fn read_musepack7(mut m: Metadata, start: Reader) fails { Stop } {
     let r = start
     let base = r.at + 24
     let header = r.take(28)?
-    if (header[3] & 15) != 7 { fail Stop.Invalid { reason: "unknown version of Musepack" } }
+    if (header[3] & 15) != 7 { fail .Invalid { reason: "unknown version of Musepack" } }
     let frames = std.bytes.load_u32_le(header, 4).to_u64()
     let rate = MUSEPACK_RATES[(header[10] & 3).to_u64()].to_f64()
     // The size of the last frame, if the encoder wrote it.
@@ -93,5 +93,5 @@ priv fn read_varint(mut r: Reader) -> u64 fails { Stop } {
         value = (value << 7) | (byte & 127).to_u64()
         if byte < 128 { return value }
     }
-    fail Stop.Invalid { reason: "a size is too large" }
+    fail .Invalid { reason: "a size is too large" }
 }
