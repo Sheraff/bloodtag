@@ -3,5 +3,5 @@ Package {
     name: "bloodtag"
     version: "0.1.0"
     entry: "bloodtag.main"
-    toolchain: "0.0.20"
+    toolchain: "0.0.23"
 }

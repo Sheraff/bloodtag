@@ -120,7 +120,7 @@ pages of the file that were read, which belong to the system's cache.
 
 ## Build
 
-Needs Blood 0.0.20 and Clang 16 or newer (`apt install clang`).
+Needs Blood 0.0.23 and Clang 16 or newer (`apt install clang`).
 
 ```sh
 blood test
