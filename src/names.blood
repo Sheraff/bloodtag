@@ -3,7 +3,7 @@
 namespace bloodtag
 
 /// The common name of a tag, if it has one.
-fn common_name(kind: TagKind, id: str) -> Option<str> {
+priv fn common_name(kind: TagKind, id: str) -> Option<str> {
     match kind {
         .Id3v1 => find_name(ID3V1, id),
         .Id3v22 => find_name(ID3V22, std.text.ascii_upper_str(id)),
@@ -26,10 +26,10 @@ priv fn find_name(table: [(str, str)], id: str) -> Option<str> {
 }
 
 /// Common tags that hold a list. The others hold one value.
-fn is_list(name: str) -> bool { is_unique_list(name) || is_in(NONUNIQUE, name) }
+priv fn is_list(name: str) -> bool { is_unique_list(name) || is_in(NONUNIQUE, name) }
 
 /// Lists that leave out repeated values.
-fn is_unique_list(name: str) -> bool { is_in(UNIQUE, name) }
+priv fn is_unique_list(name: str) -> bool { is_in(UNIQUE, name) }
 
 priv fn is_in(names: [str], name: str) -> bool {
     for n in names { if n == name { return true } }

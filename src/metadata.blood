@@ -175,7 +175,7 @@ fn Picture.new(stated: str, data: [u8], place: Option<u64>) -> Picture {
 }
 
 /// `n` bytes after a place in the file.
-fn after(place: Option<u64>, n: u64) -> Option<u64> { if place is .Some(at) { .Some(at + n) } else { .None } }
+priv fn after(place: Option<u64>, n: u64) -> Option<u64> { if place is .Some(at) { .Some(at + n) } else { .None } }
 
 /// A number and how many there are, as in track 3 of 12.
 @derive(Copy, Eq)
@@ -264,22 +264,19 @@ fn Metadata.add(mut m: Metadata, kind: TagKind, id: str, move value: Value) {
     if common_name(kind, name) is .Some(found) { m.set_common(kind.rank(), found, move value) }
 }
 
-fn rating(source: str, score: Option<f64>) -> Value {
+priv fn rating(source: str, score: Option<f64>) -> Value {
     let fields: Vec<Field> = [Field { key: "source", value: .Text(source.clone()) }]
     if score is .Some(x) { fields.push(Field { key: "rating", value: .Number(x) }) }
     .Object(move fields)
 }
 
+/// The type of an image, going by its contents, or nothing if they are not an image.
 priv fn image_type(data: [u8]) -> str {
-    if data.len() >= 12 {
-        if data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff { return "image/jpeg" }
-        if data[0] == 0x89 && data[1..4] == b"PNG" { return "image/png" }
-        if starts_with(data, "GIF8") { return "image/gif" }
-        if starts_with(data, "RIFF") && data[8..12] == b"WEBP" { return "image/webp" }
-        if starts_with(data, "BM") { return "image/bmp" }
-        if data[0..4] == [0x49, 0x49, 0x2a, 0] || data[0..4] == [0x4d, 0x4d, 0, 0x2a] { return "image/tiff" }
-    }
-    ""
+    if data.len() < 12 { return "" }
+    // The one that the standard library does not know.
+    if data[0..4] == b"II*\0" || data[0..4] == b"MM\0*" { return "image/tiff" }
+    let found = std.mime.sniff(data)
+    if found.starts_with("image/") { found } else { "" }
 }
 
 priv fn as_int(value: Value) -> Option<i64> {
@@ -304,7 +301,7 @@ priv fn read_position(value: Value) -> Position {
 
 /// The year in a date, wherever it is: `2020-02-07`, `07-02-2020`, `7 Feb 2020`, `20200207` or `07022020`. Taggers write 0
 /// when they do not know it.
-fn read_year(text: str) -> Option<i64> {
+priv fn read_year(text: str) -> Option<i64> {
     let data: [u8] = text
     let old: Option<i64> = .None
     let at = 0u64
@@ -505,7 +502,7 @@ priv fn text_of(value: Value) -> str {
     }
 }
 
-fn join_artists(artists: Vec<str>) -> str {
+priv fn join_artists(artists: Vec<str>) -> str {
     let joined = ""
     for i in 0..artists.len() {
         if i > 0 { joined.push(if i + 1 == artists.len() { " & " } else { ", " }) }
@@ -515,7 +512,7 @@ fn join_artists(artists: Vec<str>) -> str {
 }
 
 /// A gain or peak, written as a ratio such as `0.98` or in decibels such as `-7.54 dB`.
-fn read_ratio(text: str) -> Option<Value> {
+priv fn read_ratio(text: str) -> Option<Value> {
     let parts = std.text.split(text, " ")
     let .Some(x) = leading_float(parts[0]) else { return .None }
     let decibels = parts.len() == 2 && std.text.ascii_lower_str(trim(parts[1])) == "db"

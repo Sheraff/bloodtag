@@ -3,7 +3,7 @@ namespace bloodtag
 
 /// Where to insert a picture in the JSON string, in base64.
 @derive(Copy)
-struct Hole { at: u64, contents: view Contents }
+priv struct Hole { at: u64, contents: view Contents }
 
 /// The metadata of `file` as an object.
 pub fn Metadata.to_json(m: Metadata, file: [u8]) -> str {

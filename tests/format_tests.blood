@@ -2,7 +2,7 @@
 namespace bloodtag
 
 /// A tag with one frame after another, each of them a name and a body.
-fn id3(version: u8, flags: u8, frames: [(str, Vec<u8>)]) -> Vec<u8> {
+priv fn id3(version: u8, flags: u8, frames: [(str, Vec<u8>)]) -> Vec<u8> {
     let body: Vec<u8> = []
     for (name, data) in frames {
         body.push_str(name)
@@ -25,7 +25,7 @@ priv fn atom(name: str, body: [u8]) -> Vec<u8> {
     out
 }
 
-fn text(m: Metadata, name: str) -> str { (m.common.text(name) ?? "").clone() }
+priv fn text(m: Metadata, name: str) -> str { (m.common.text(name) ?? "").clone() }
 
 test "genres" {
     assert read_genres("Electronic") == ["Electronic"]
@@ -121,7 +121,7 @@ test "artwork stays in the file, unless NULs are stuffed into it" {
     let plain = parse(whole, "", Options {})?
     assert cover(plain, whole) == b"ab\xffcd".to_vec()
     if plain.common.find("picture") is .Some(tag) {
-        if tag.values[0] is .Picture(p) { assert p.contents is .InFile { .. } }
+        if tag.values[0] is .Picture(p) { assert p.contents is .InFile }
     }
     let stuffed: Vec<u8> = []
     let end = whole.len() - 2
@@ -315,6 +315,24 @@ test "text in WAV files can be UTF-8 or Latin-1" {
         data.push_bytes(list)
         assert text(parse(data, "", Options {})?, "title") == "été"
     }
+}
+
+test "artwork without a type is recognized by its contents" {
+    let known: [([u8], str)] = [
+        (b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01", "image/jpeg"),
+        (b"\x89PNG\r\n\x1a\n\0\0\0\x0d", "image/png"),
+        (b"GIF89a\x01\0\x01\0\0\0", "image/gif"),
+        (b"RIFF\x04\0\0\0WEBP", "image/webp"),
+        (b"BM\x46\0\0\0\0\0\0\0\x36\0", "image/bmp"),
+        (b"II*\0\x08\0\0\0\0\0\0\0", "image/tiff"),
+        (b"MM\0*\0\0\0\x08\0\0\0\0", "image/tiff"),
+        (b"\0\0\0\x14ftypavif\0\0\0\0mif1", "image/avif"),
+        // Neither other files nor text pass for artwork.
+        (b"RIFF\x04\0\0\0WAVE", ""),
+        (b"just some text", ""),
+        (b"", ""),
+    ]
+    for (data, kind) in known { assert image_type(data) == kind }
 }
 
 test "what is not audio is refused" {

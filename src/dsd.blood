@@ -1,7 +1,7 @@
 /// DSF and DSDIFF: one-bit audio, as on Super Audio CDs.
 namespace bloodtag
 
-fn read_dsf(mut m: Metadata, data: [u8]) fails { Stop } {
+priv fn read_dsf(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     let tags = std.bytes.load_u64_le(r.take(28)?, 20)
     m.format.container = .Some("DSF")
@@ -23,7 +23,7 @@ fn read_dsf(mut m: Metadata, data: [u8]) fails { Stop } {
     if tags > 0 && tags < data.len() { read_embedded_id3(mut m, data, tags, data.len()) }
 }
 
-fn read_dsdiff(mut m: Metadata, data: [u8]) fails { Stop } {
+priv fn read_dsdiff(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     r.skip(12)
     if !r.sees("DSD ") { fail Stop.Invalid { reason: "unknown kind of DSDIFF file" } }

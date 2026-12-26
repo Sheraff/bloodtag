@@ -2,14 +2,14 @@
 namespace bloodtag
 
 @derive(Copy)
-struct ApeFooter {
+priv struct ApeFooter {
     /// Of the items and this footer.
     size: u64
     items: u32
 }
 
 /// The footer at the end of `data`.
-fn ape_footer(data: [u8]) -> Option<ApeFooter> { if data.len() >= 32 { read_footer(data[data.len() - 32..data.len()]) } else { .None } }
+priv fn ape_footer(data: [u8]) -> Option<ApeFooter> { if data.len() >= 32 { read_footer(data[data.len() - 32..data.len()]) } else { .None } }
 
 priv fn read_footer(data: [u8]) -> Option<ApeFooter> {
     if data.len() < 32 || !starts_with(data, "APETAGEX") { return .None }
@@ -17,7 +17,7 @@ priv fn read_footer(data: [u8]) -> Option<ApeFooter> {
 }
 
 /// Read the items at `at`.
-fn read_ape_items(mut m: Metadata, data: [u8], at: u64, footer: ApeFooter) fails { Stop } {
+priv fn read_ape_items(mut m: Metadata, data: [u8], at: u64, footer: ApeFooter) fails { Stop } {
     let size = if footer.size > 32 { footer.size - 32 } else { 0 }
     let r = Reader.new(data[at..std.num.min(data.len(), at + size)])
     for i in 0..footer.items {
@@ -54,7 +54,7 @@ fn read_ape_items(mut m: Metadata, data: [u8], at: u64, footer: ApeFooter) fails
 priv fn decode_plain(data: [u8]) -> str { std.text.from_utf8_lossy(data) }
 
 /// Monkey's Audio, since version 3.98.
-fn read_monkeys_audio(mut m: Metadata, data: [u8]) fails { Stop } {
+priv fn read_monkeys_audio(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     if !r.sees("MAC ") { fail Stop.Invalid { reason: "not a Monkey's Audio file" } }
     let _ = r.take(52)?

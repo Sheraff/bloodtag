@@ -1,7 +1,7 @@
 /// ID3v2.2, 2.3 and 2.4.
 namespace bloodtag
 
-const PICTURE_ROLES: [str; 21] = [
+priv const PICTURE_ROLES: [str; 21] = [
     "Other", "32x32 pixels 'file icon' (PNG only)", "Other file icon", "Cover (front)", "Cover (back)",
     "Leaflet page", "Media (e.g. label side of CD)", "Lead artist/lead performer/soloist", "Artist/performer",
     "Conductor", "Band/Orchestra", "Composer", "Lyricist/text writer", "Recording Location", "During recording",
@@ -9,10 +9,10 @@ const PICTURE_ROLES: [str; 21] = [
     "Band/artist logotype", "Publisher/Studio logotype",
 ]
 
-fn picture_role(code: u64) -> Option<str> { if code < PICTURE_ROLES.len() { .Some(PICTURE_ROLES[code].clone()) } else { .None } }
+priv fn picture_role(code: u64) -> Option<str> { if code < PICTURE_ROLES.len() { .Some(PICTURE_ROLES[code].clone()) } else { .None } }
 
 /// Read the tag at `r`, which starts with `ID3`. The data of `r` starts where the file does.
-fn read_id3v2(mut m: Metadata, mut r: Reader) fails { Stop } {
+priv fn read_id3v2(mut m: Metadata, mut r: Reader) fails { Stop } {
     let header = r.take(10)?
     let version = header[3]
     let kind: TagKind = match version {
@@ -131,7 +131,7 @@ priv fn Fields.rest(f: Fields) -> [u8] { f.data[std.num.min(f.at, f.data.len()).
 
 priv fn Fields.skip(mut f: Fields, n: u64) { f.at = std.num.min(f.at + n, f.data.len()) }
 
-fn field(key: str, move value: Value) -> Field { Field { key: key.clone(), value } }
+priv fn field(key: str, move value: Value) -> Field { Field { key: key.clone(), value } }
 
 priv fn read_frame(mut m: Metadata, kind: TagKind, id: str, body: [u8], start: Option<u64>, flags: FrameFlags) {
     let data = body
@@ -308,7 +308,7 @@ priv fn credits(entries: Vec<str>) -> Value {
 }
 
 /// `(17)`, `17`, `(RX)`, `(4)Eurodisco` or just a name. `((` stands for a parenthesis.
-fn read_genres(text: str) -> Vec<str> {
+priv fn read_genres(text: str) -> Vec<str> {
     let genres: Vec<str> = []
     let word = ""
     let rest: view str = text
@@ -354,7 +354,7 @@ priv fn numbered_genre(code: str) -> Option<str> {
 }
 
 /// Turn a frame into what common tags are made from. The name gets what tells frames of the same type apart.
-fn adapt_id3(mut name: str, move value: Value) -> Value {
+priv fn adapt_id3(mut name: str, move value: Value) -> Value {
     match name {
         "UFID" => {
             let owner = object_text(value, "owner_identifier")

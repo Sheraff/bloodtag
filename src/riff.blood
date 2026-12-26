@@ -23,7 +23,7 @@ priv fn wave_codec(format: u16) -> str {
 /// Whether audio is stored as it is: PCM or floating point.
 priv fn is_uncompressed(codec: u16) -> bool { codec == 1 || codec == 3 }
 
-fn read_wave(mut m: Metadata, data: [u8]) fails { Stop } {
+priv fn read_wave(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     r.skip(12)
     m.format.container = .Some("WAVE")
@@ -88,7 +88,7 @@ fn read_wave(mut m: Metadata, data: [u8]) fails { Stop } {
 }
 
 /// An ID3v2 tag from `from` until `to` in a file. Damage to it does not concern the rest.
-fn read_embedded_id3(mut m: Metadata, file: [u8], from: u64, to: u64) {
+priv fn read_embedded_id3(mut m: Metadata, file: [u8], from: u64, to: u64) {
     let r = Reader { data: file[0..to], at: from }
     if !r.sees("ID3") { return }
     read_id3v2(mut m, mut r) catch { Stop.End | Stop.Invalid { .. } => { m.warn("the ID3v2 tag is damaged") } }
@@ -139,7 +139,7 @@ priv fn is_uncompressed_aiff(compression: str) -> bool {
     }
 }
 
-fn read_aiff(mut m: Metadata, data: [u8]) fails { Stop } {
+priv fn read_aiff(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     r.skip(8)
     let compressed = r.sees("AIFC")

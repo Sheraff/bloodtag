@@ -11,7 +11,7 @@ priv struct WavPack {
     channels: u64
 }
 
-fn read_wavpack(mut m: Metadata, data: [u8]) fails { Stop } {
+priv fn read_wavpack(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     let audio = 0u64
     let info: Option<WavPack> = .None

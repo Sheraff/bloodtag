@@ -72,7 +72,7 @@ priv struct Movie {
 
 priv fn Movie.track_index(v: Movie, id: u32) -> Option<u64> { v.tracks.find_index { t => t.id == id } }
 
-fn read_mp4(mut m: Metadata, data: [u8]) {
+priv fn read_mp4(mut m: Metadata, data: [u8]) {
     let movie = Movie {}
     read_atoms(mut m, mut movie, data, 0, "", 0)
     if movie.tracks.is_empty() { m.warn("incomplete: there is no index") }

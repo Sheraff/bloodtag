@@ -4,7 +4,7 @@ namespace bloodtag
 priv const MUSEPACK_RATES: [u64; 4] = [44100, 48000, 37800, 32000]
 
 /// Read version 7 at `r`.
-fn read_musepack7(mut m: Metadata, start: Reader) fails { Stop } {
+priv fn read_musepack7(mut m: Metadata, start: Reader) fails { Stop } {
     let r = start
     let base = r.at + 24
     let header = r.take(28)?
@@ -44,7 +44,7 @@ priv fn read_bits(data: [u8], base: u64, at: u64, count: u64) -> Option<u64> {
 }
 
 /// Read version 8 at `r`: packets with a name of two letters.
-fn read_musepack8(mut m: Metadata, start: Reader) fails { Stop } {
+priv fn read_musepack8(mut m: Metadata, start: Reader) fails { Stop } {
     let r = start
     r.skip(4)
     m.format.container = .Some("Musepack, SV8")

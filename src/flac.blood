@@ -2,7 +2,7 @@
 namespace bloodtag
 
 /// Read a file whose ID3v2 tag, if it has one, has been read.
-fn read_flac(mut m: Metadata, start: Reader) fails { Stop } {
+priv fn read_flac(mut m: Metadata, start: Reader) fails { Stop } {
     let r = start
     if !r.sees("fLaC") { fail Stop.Invalid { reason: "not a FLAC file" } }
     r.skip(4)
@@ -157,7 +157,7 @@ priv fn read_stream_info(mut m: Metadata, block: [u8]) -> StreamInfo fails { Sto
 priv const PICTURE: str = "METADATA_BLOCK_PICTURE"
 
 /// Read a vendor string and then a list of comments.
-fn read_comments(mut m: Metadata, mut r: Reader) {
+priv fn read_comments(mut m: Metadata, mut r: Reader) {
     try {
         let vendor = r.u32_le()?
         let _ = r.take(vendor.to_u64())?

@@ -20,12 +20,12 @@ priv const ADDED: [str; 4] = [
     ".format.numberOfChannels is unexpected",
 ]
 
-const EVERYTHING: Options = Options { duration: true, chapters: true, native: true }
+priv const EVERYTHING: Options = Options { duration: true, chapters: true, native: true }
 
-fn load(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read("tests/data/$name")? }
+priv fn load(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read("tests/data/$name")? }
 
 /// Add to `found` where `got` is not what was expected. Nothing is as good as null.
-fn compare(want: std.json.Value, got: std.json.Value, path: str, mut found: Vec<str>) {
+priv fn compare(want: std.json.Value, got: std.json.Value, path: str, mut found: Vec<str>) {
     if want.is_number() && got.is_number() {
         let a = want.as_f64() ?? 0.0
         let b = got.as_f64() ?? 1.0
@@ -53,7 +53,7 @@ priv fn compare_field(want: std.json.Value, object: std.json.Value, key: str, pa
 }
 
 /// What the metadata of `file` looks like from outside.
-fn to_value(file: [u8], name: str) -> std.json.Value fails { Stop, std.json.Bad } {
+priv fn to_value(file: [u8], name: str) -> std.json.Value fails { Stop, std.json.Bad } {
     std.json.Value.parse(parse(file, name, EVERYTHING)?.to_json(file))?
 }
 

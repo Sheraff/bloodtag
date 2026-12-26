@@ -4,14 +4,14 @@
 /// the decoder gets to know is right, so that comes first.
 namespace bloodtag
 
-struct Sound {
+priv struct Sound {
     audio: TrackAudio = TrackAudio {}
     /// If it is not what the format of the description stands for.
     codec: Option<str> = .None
 }
 
 /// Read a sample description, which starts with its format.
-fn read_sound(entry: [u8]) -> Option<Sound> {
+priv fn read_sound(entry: [u8]) -> Option<Sound> {
     if entry.len() < 32 { return .None }
     let version = std.bytes.load_u16_be(entry, 12)
     if version > 2 { return .None }
@@ -152,7 +152,7 @@ priv fn Bits.rate(mut b: Bits) -> u64 {
 }
 
 /// Read an AudioSpecificConfig, ISO 14496-3.
-fn read_aac_configuration(mut audio: TrackAudio, data: [u8]) {
+priv fn read_aac_configuration(mut audio: TrackAudio, data: [u8]) {
     let b = Bits { data }
     let kind = b.take(5)
     if kind == 31 { kind = 32 + b.take(6) }

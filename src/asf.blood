@@ -11,9 +11,9 @@ priv const EXTENDED_CONTENT_DESCRIPTION: u64 = 0x40a4d0d207e3d211
 priv const METADATA: u64 = 0xeacbf8c5af5b7748
 priv const METADATA_LIBRARY: u64 = 0x941c23449894d149
 
-const ASF_HEADER: u64 = 0x3026b2758e66cf11
+priv const ASF_HEADER: u64 = 0x3026b2758e66cf11
 
-fn read_asf(mut m: Metadata, data: [u8]) fails { Stop } {
+priv fn read_asf(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     let _ = r.take(16)?
     let size = std.bytes.load_u64_le(r.take(8)?, 0)
@@ -161,7 +161,7 @@ priv fn add_attribute(mut m: Metadata, name: str, kind: u16, data: [u8], place: 
 }
 
 /// Windows Media Player gives one to five stars as 1, 25, 50, 75 and 99, and zero for none.
-fn adapt_asf(name: str, move value: Value) -> Value {
+priv fn adapt_asf(name: str, move value: Value) -> Value {
     if name != "WM/SharedUserRating" { return move value }
     let stars = match value {
         .Int(n) => n,

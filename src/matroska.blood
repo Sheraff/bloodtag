@@ -78,7 +78,7 @@ priv struct Segment {
     attachments: Vec<Element> = []
 }
 
-fn read_matroska(mut m: Metadata, data: [u8]) fails { Stop } {
+priv fn read_matroska(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     let header = read_element(mut r)?
     let kind = "matroska"

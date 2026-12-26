@@ -214,7 +214,7 @@ priv fn last_granule(data: [u8], serial: u32, from: u64) -> Option<u64> {
     }
 }
 
-fn read_ogg(mut m: Metadata, data: [u8]) fails { Stop } {
+priv fn read_ogg(mut m: Metadata, data: [u8]) fails { Stop } {
     m.format.container = .Some("Ogg")
     m.format.lossless = .Some(false)
     // All streams start before any goes on. Take the first with audio.

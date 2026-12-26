@@ -2,7 +2,7 @@
 namespace bloodtag
 
 /// Numbered genres, as ID3v1, ID3v2 and MP4 refer to them.
-const GENRES: [str; 192] = [
+priv const GENRES: [str; 192] = [
     "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal", "New Age",
     "Oldies", "Other", "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial", "Alternative", "Ska",
     "Death Metal", "Pranks", "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk", "Fusion",
@@ -29,12 +29,12 @@ const GENRES: [str; 192] = [
 
 priv const SIZE: u64 = 128
 
-fn genre_name(code: u64) -> Option<str> { if code < GENRES.len() { .Some(GENRES[code].clone()) } else { .None } }
+priv fn genre_name(code: u64) -> Option<str> { if code < GENRES.len() { .Some(GENRES[code].clone()) } else { .None } }
 
 priv fn has_id3v1(data: [u8]) -> bool { data.len() >= SIZE && starts_with(data[data.len() - SIZE..data.len()], "TAG") }
 
 /// Read the tags at the end of a file whose start was read up to `from`. Returns where they start.
-fn read_trailing_tags(mut m: Metadata, data: [u8], from: u64) -> u64 fails { Stop } {
+priv fn read_trailing_tags(mut m: Metadata, data: [u8], from: u64) -> u64 fails { Stop } {
     let end = data.len()
     let present = has_id3v1(data)
     if present {

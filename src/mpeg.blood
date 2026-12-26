@@ -38,7 +38,7 @@ priv const BITRATES: [u64; 90] = [
     0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160,
 ]
 
-const AAC_RATES: [u64; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+priv const AAC_RATES: [u64; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
 priv const AAC_CHANNELS: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 8]
 priv const AAC_PROFILES: [str; 4] = ["AAC Main", "AAC LC", "AAC SSR", "AAC LTP"]
 
@@ -98,7 +98,7 @@ priv fn FrameHeader.side_info(h: FrameHeader) -> u64 {
 }
 
 /// Whether `data` starts with a frame that another one follows, or with one that fills the file.
-fn looks_like_mpeg(data: [u8]) -> bool {
+priv fn looks_like_mpeg(data: [u8]) -> bool {
     let .Some(h) = read_header(data, 0) else { return false }
     let size = if h.layer == 0 { if data.len() < 7 { return false }; aac_frame_size(data, 0) } else { h.size() }
     size > 4 && (size >= data.len() || read_header(data, size) is .Some(_))
@@ -157,7 +157,7 @@ priv fn Walk.sync(mut w: Walk) -> bool {
 }
 
 /// Read the audio frames of `r`, which may start with an ID3v2 tag.
-fn read_mpeg(mut m: Metadata, r: Reader) fails { Stop } {
+priv fn read_mpeg(mut m: Metadata, r: Reader) fails { Stop } {
     m.format.lossless = .Some(false)
     let w = Walk { r }
     w.run(mut m) catch { Stop.End => {}, _ => ? }
