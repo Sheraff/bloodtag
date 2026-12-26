@@ -50,7 +50,7 @@ priv fn read_wavpack(mut m: Metadata, data: [u8]) fails { Stop } {
             info = .Some(more)
         }
     }
-    let .Some(found) = info else { fail Stop.End }
+    let .Some(found) = info else { fail .End }
     m.format.channels = .Some(found.channels)
     m.format.samples = found.samples
     if found.rate > 0 {

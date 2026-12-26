@@ -19,7 +19,7 @@ priv fn read_id3v2(mut m: Metadata, mut r: Reader) fails { Stop } {
         2 => .Id3v22,
         3 => .Id3v23,
         4 => .Id3v24,
-        _ => { fail Stop.Invalid { reason: "unknown ID3v2 version $version" } },
+        _ => { fail .Invalid { reason: "unknown ID3v2 version $version" } },
     }
     let flags = header[5]
     let size = read_syncsafe(header, 6)

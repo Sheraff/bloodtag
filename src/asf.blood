@@ -98,7 +98,7 @@ priv fn read_object(mut m: Metadata, id: u64, body: [u8], place: u64, file_size:
             let at = 10u64
             for i in 0..5 {
                 let end = at + std.bytes.load_u16_le(sizes, i * 2).to_u64()
-                if end > body.len() { fail Stop.End }
+                if end > body.len() { fail .End }
                 if end > at { m.add(.Asf, names[i], .Text(wide_text(body[at..end]))) }
                 at = end
             }

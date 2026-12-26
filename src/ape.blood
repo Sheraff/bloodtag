@@ -56,7 +56,7 @@ priv fn decode_plain(data: [u8]) -> str { std.text.from_utf8_lossy(data) }
 /// Monkey's Audio, since version 3.98.
 priv fn read_monkeys_audio(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
-    if !r.sees("MAC ") { fail Stop.Invalid { reason: "not a Monkey's Audio file" } }
+    if !r.sees("MAC ") { fail .Invalid { reason: "not a Monkey's Audio file" } }
     let _ = r.take(52)?
     let descriptor = data[0..52]
     let size = std.bytes.load_u32_le(descriptor, 8).to_u64()

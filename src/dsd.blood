@@ -26,7 +26,7 @@ priv fn read_dsf(mut m: Metadata, data: [u8]) fails { Stop } {
 priv fn read_dsdiff(mut m: Metadata, data: [u8]) fails { Stop } {
     let r = Reader.new(data)
     r.skip(12)
-    if !r.sees("DSD ") { fail Stop.Invalid { reason: "unknown kind of DSDIFF file" } }
+    if !r.sees("DSD ") { fail .Invalid { reason: "unknown kind of DSDIFF file" } }
     r.skip(4)
     m.format.container = .Some("DSDIFF/DSD")
     m.format.lossless = .Some(true)

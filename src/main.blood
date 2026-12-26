@@ -75,7 +75,8 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
 priv fn explain(kind: std.sys.IoKind) -> str {
     match kind {
         .NotFound => "no such file",
-        .Denied => "permission denied",
+        // macOS refuses folders it protects, such as Documents, with NotPermitted.
+        .Denied | .NotPermitted => "permission denied",
         _ => "could not read the file",
     }
 }
