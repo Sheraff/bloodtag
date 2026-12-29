@@ -59,7 +59,7 @@ priv fn to_value(file: [u8], name: str) -> std.json.Value fails { Stop, std.json
 
 test "everything is as music-metadata reports it" {
     provide { std.sys.Host } {
-        let expected = std.text.from_utf8_lossy(load("expected.jsonl")?)
+        let expected = load("expected.jsonl")?.into_str_lossy()
         let found: Vec<str> = []
         let files = 0u64
         for line in std.text.split(expected, "\n") {
