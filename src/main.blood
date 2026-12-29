@@ -106,7 +106,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 return 0
             },
             _ => {
-                std.sys.Stdio.eprintln("bloodtag: unknown option $arg")
+                std.sys.Stdio.eprintln("bloodtag: unknown option ${std.text.escape_term_hazards(arg)}")
                 return 2
             },
         }
@@ -121,7 +121,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         p.writer.clear()
         p.print(path, options) catch {
             Problem { text } => {
-                std.sys.Stdio.eprintln("bloodtag: ${path.to_str_lossy()}: $text")
+                std.sys.Stdio.eprintln("bloodtag: ${std.text.escape_term_hazards(path.to_str_lossy())}: $text")
                 p.writer.clear()
                 p.writer.begin_object()
                 p.writer.field_str("error", text)
