@@ -375,13 +375,7 @@ priv fn adapt_id3(mut name: str, move value: Value) -> Value {
         "COMM" => { return .Text(object_text(value, "text")) },
         "POPM" => {
             let score: Option<f64> = .None
-            if value is .Object(fields) {
-                for i in 0..fields.len() {
-                    if fields[i].key == "rating" {
-                        if fields[i].value is .Int(n) { if n > 0 { score = .Some((n - 1).to_f64() / 254.0) } }
-                    }
-                }
-            }
+            if object_field(value, "rating") is .Some(.Int(n)) { if n > 0 { score = .Some((n - 1).to_f64() / 254.0) } }
             return rating(object_text(value, "email"), score)
         },
         _ => {},
@@ -389,20 +383,15 @@ priv fn adapt_id3(mut name: str, move value: Value) -> Value {
     value
 }
 
-priv fn object_text(value: Value, key: str) -> str {
-    if value is .Object(fields) {
-        for i in 0..fields.len() {
-            if fields[i].key == key { if fields[i].value is .Text(text) { return text.clone() } }
-        }
-    }
-    ""
+/// The value of a field of an object.
+priv fn object_field(value: Value, key: str) -> Option<view Value> {
+    let .Object(fields) = value else { return .None }
+    let .Some(found) = std.slice.find(fields, { f => f.key == key }) else { return .None }
+    .Some(found.value)
 }
 
+priv fn object_text(value: Value, key: str) -> str { if object_field(value, key) is .Some(.Text(text)) { text.clone() } else { "" } }
+
 priv fn object_bytes(value: Value, key: str) -> Vec<u8> {
-    if value is .Object(fields) {
-        for i in 0..fields.len() {
-            if fields[i].key == key { if fields[i].value is .Bytes(data) { return data.clone() } }
-        }
-    }
-    []
+    if object_field(value, key) is .Some(.Bytes(data)) { data.clone() } else { [] }
 }

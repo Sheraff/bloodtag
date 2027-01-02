@@ -120,7 +120,7 @@ pages of the file that were read, which belong to the system's cache.
 
 ## Build
 
-Needs Blood 0.0.26 and Clang 16 or newer (`apt install clang`).
+Needs Blood 0.0.30 and Clang 16 or newer, or 18 on arm64 (`apt install clang`). On a Mac, that is Xcode 16.3 or newer.
 
 ```sh
 blood test
